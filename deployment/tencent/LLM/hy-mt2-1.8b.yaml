@@ -15,7 +15,7 @@ gpu_selector:
 backend: vLLM
 image_name: vllm/vllm-openai:latest
 run_command: '{{model_path}} --trust-remote-code --tensor-parallel-size 1 --gpu-memory-utilization
-  0.5 --max-model-len 16384 --served-model-name hy-mt2-1.8b --enforce-eager'
+  0.5 --max-model-len 16384 --served-model-name hy-mt2-1.8b --enforce-eager --enable-prefix-caching --enable-prompt-tokens-details'
 native_anthropic_api: false
 env:
   SAFETENSORS_FAST_GPU: '1'

@@ -16,7 +16,7 @@ gpu_selector:
 backend: vLLM
 image_name: vllm/vllm-openai:latest
 run_command: '{{model_path}} --runner pooling --trust-remote-code --max-model-len
-  8192 --gpu-memory-utilization 0.3 --served-model-name bge-reranker-v2-m3'
+  8192 --gpu-memory-utilization 0.3 --served-model-name bge-reranker-v2-m3 --enable-prefix-caching --enable-prompt-tokens-details'
 native_anthropic_api: false
 env:
   HF_HOME: /home/huggingface/hf_cache
