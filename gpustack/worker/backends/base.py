@@ -70,6 +70,10 @@ from gpustack.utils.command import flatten_to_argv, is_parameter_key
 from gpustack.utils.model_instance_workers import (
     get_model_instance_workloads,
     managed_instance_update,
+    requires_group_recovery,
+    calculate_group_recovery_policy,
+    build_member_state_report,
+    model_instance_legacy_stop,
 )
 from gpustack.utils.config import apply_registry_override_to_image
 from gpustack.utils.envs import filter_env_vars
@@ -319,20 +323,51 @@ class InferenceServer(ABC):
             sys.exit(1)
 
     def _stop_when_starting(self, event: Event) -> bool:
-        if event.data["state"] == ModelInstanceStateEnum.ERROR:
+        data = event.data
+        if calculate_group_recovery_policy(self._model_instance, None) is not None:
+            current = ModelInstance.model_validate(data)
+            if (
+                (current.restart_count or 0)
+                != (self._model_instance.restart_count or 0)
+                or model_instance_legacy_stop(current) is not None
+                or current.draining_since is not None
+            ):
+                raise ModelInstanceStateError()
+            policy = self._model_instance.distributed_servers.group_recovery
+            if current.distributed_servers.group_recovery not in (None, policy):
+                raise ModelInstanceStateError()
+            current.distributed_servers.group_recovery = policy
+            data = current.model_dump()
+        state = data["state"]
+        if state == ModelInstanceStateEnum.ERROR:
             raise ModelInstanceStateError()
-        elif event.data["state"] == ModelInstanceStateEnum.STARTING:
-            resolved_path = event.data["resolved_path"]
+        # The instance is already past STARTING, which it will not re-enter
+        # without a new launch. While this process is alive the worker skips
+        # state sync for the instance, so waiting here would block its recovery.
+        # A follower may be relaunched under a running main worker, so the state
+        # only speaks for the main worker's own launch.
+        elif (
+            state
+            in (ModelInstanceStateEnum.RUNNING, ModelInstanceStateEnum.UNREACHABLE)
+            and self._model_instance.worker_id == self._worker.id
+        ):
+            logger.info(
+                f"Model instance {self._model_instance.name} is already {state}. "
+                "Skipping provisioning."
+            )
+            raise ModelInstanceStateError()
+        elif state == ModelInstanceStateEnum.STARTING:
+            resolved_path = data["resolved_path"]
             if not resolved_path:
                 raise ValueError(
                     "Model instance reached STARTING without a resolved model path"
                 )
             self._model_path = str(Path(resolved_path).absolute())
-            if event.data["draft_model_resolved_path"]:
+            if data["draft_model_resolved_path"]:
                 self._draft_model_path = str(
-                    Path(event.data["draft_model_resolved_path"]).absolute()
+                    Path(data["draft_model_resolved_path"]).absolute()
                 )
-            self._model_instance = ModelInstance.model_validate(event.data)
+            self._model_instance = ModelInstance.model_validate(data)
             return True
 
         return False
@@ -362,6 +397,18 @@ class InferenceServer(ABC):
         # `{data_dir}` substitution, which they would miss the other way
         # round.
         model = role_effective_model(model, self._model_instance.role)
+        policy = calculate_group_recovery_policy(self._model_instance, model)
+        if policy is not None:
+            current = self._clientset.model_instances.get(
+                id=self._model_instance.id, use_cache=False
+            )
+            if (current.restart_count or 0) != (
+                self._model_instance.restart_count or 0
+            ):
+                raise ModelInstanceStateError()
+            self._model_instance = ModelInstance.model_validate(current.model_dump())
+            if current.distributed_servers.group_recovery != policy:
+                raise RuntimeError('Launch configuration differs from recovery policy')
         # Freeze user inputs before substitutions and command builders mutate
         # the effective model. Reports must describe this launch's inputs.
         self._model_config_snapshot = ModelConfigSnapshot.model_validate(
@@ -381,6 +428,13 @@ class InferenceServer(ABC):
         )
 
     def _update_model_instance(self, id: int, **kwargs):
+        if requires_group_recovery(self._model_instance, getattr(self, '_model', None)):
+            return self._clientset.model_instances.report_workloads(
+                id=id,
+                report=build_member_state_report(
+                    self._model_instance, self._worker.id, **kwargs
+                ),
+            )
         mi_public = self._clientset.model_instances.get(id=id)
         if get_model_instance_workloads(mi_public) is not None:
             current = self._clientset.model_instances.get(id=id, use_cache=False)
@@ -431,7 +485,11 @@ class InferenceServer(ABC):
         Fetches the latest model instance to get the current subordinate worker state,
         then updates only this worker's entry.
         """
-        if get_model_instance_workloads(self._model_instance) is not None:
+        if get_model_instance_workloads(
+            self._model_instance
+        ) is not None or requires_group_recovery(
+            self._model_instance, getattr(self, '_model', None)
+        ):
             return self._update_model_instance(
                 self._model_instance.id,
                 state=ModelInstanceStateEnum.ERROR,
@@ -667,9 +725,30 @@ class InferenceServer(ABC):
             static_hybrid_router_variables,
         )
 
+        from gpustack.utils.pd_router_command import (
+            is_router_command_template,
+            router_command_management,
+        )
+
+        source_model = getattr(self, "_model_spec", None) or model
+        from gpustack.utils.pd_router_launch import resolve_router_launch
+
+        launch = resolve_router_launch(
+            source_model, getattr(self, 'inference_backend', None)
+        )
+        declared_command = launch.command
         instance = self._model_instance
-        if not is_managed_router(model, instance.role):
+        if not is_managed_router(
+            source_model, instance.role, getattr(self, 'inference_backend', None)
+        ):
+            if instance.role == 'router' and getattr(
+                source_model, 'disaggregation', None
+            ):
+                raise ValueError(
+                    "Router requires a command from its role, selected backend or PD recipe"
+                )
             return model
+        self._router_launch = launch
 
         siblings = self._clientset.model_instances.list(
             params={"model_id": instance.model_id}
@@ -691,13 +770,14 @@ class InferenceServer(ABC):
 
         peers = group_peer_addresses(members, instance.group_id, worker_ips)
         variables = self._template_variables(**self._pd_template_variables())
-        variables.update(
-            static_hybrid_router_variables(
-                getattr(self, "_model_spec", None) or model,
-                members,
-                instance.group_id,
+        if not launch.command:
+            variables.update(
+                static_hybrid_router_variables(
+                    getattr(self, "_model_spec", None) or model,
+                    members,
+                    instance.group_id,
+                )
             )
-        )
         # A router's own named bands. The engine roles get these from the
         # injector, which builds its own context; the router does not go
         # through the injector at all, so without this its
@@ -708,14 +788,24 @@ class InferenceServer(ABC):
             variables[f"ports.{name}"] = band.base
             variables[f"ports.{name}.count"] = band.count
         rendered = apply_managed_router(
-            model, instance.role, peers=peers, variables=variables
+            model,
+            instance.role,
+            inference_backend=getattr(self, 'inference_backend', None),
+            peers=peers,
+            variables=variables,
         )
-        _refuse_unrendered_router(rendered, instance)
+        _refuse_unrendered_router(
+            rendered,
+            instance,
+            command_rendered=is_router_command_template(declared_command),
+        )
         from gpustack.utils.pd_router_membership import router_peer_snapshot
 
-        if not next(
-            (r.run_command for r in (model.roles or []) if r.name == instance.role),
-            None,
+        if (
+            router_command_management(
+                declared_command, env=getattr(rendered, "env", None)
+            )
+            != "manual"
         ):
             self._update_model_instance(
                 instance.id,
@@ -723,8 +813,8 @@ class InferenceServer(ABC):
                     members, instance.group_id, worker_ips
                 ),
             )
-        # Managed routers receive their launch configuration from the catalog,
-        # including parameters that replace inherited engine arguments.
+        # Router launch settings come from its selected backend or recipe;
+        # their parameters replace inherited engine arguments.
         self._model_config_snapshot = ModelConfigSnapshot.model_validate(
             rendered, from_attributes=True
         ).model_copy(deep=True)
@@ -797,16 +887,13 @@ class InferenceServer(ABC):
             variables["net_device"] = net_device
 
         try:
-            # Resolved against the GROUP's engine rather than this member's
-            # backend. A managed router has already been switched to the custom
-            # backend by the time this runs, and the custom backend resolves no
-            # image by definition — its image is supposed to come from the
-            # model. The router binary ships inside the engine's runner image,
-            # so that is the one to name.
-            #
-            # The raw image: no registry override and no version write-back,
-            # since this is a template value, not the image being deployed.
+            # Resolve the selected backend before the router's executor is
+            # projected to Custom. The role may select its own runner version;
+            # an inherited role continues to use the deployment's selection.
             spec = self._model_spec or self._model
+            instance = getattr(self, "_model_instance", None)
+            if getattr(instance, "role", None) == "router":
+                spec = role_effective_model(spec, "router")
             runner_image, _ = self._resolve_image(
                 backend=get_backend(spec),
                 spec=spec,
@@ -826,15 +913,11 @@ class InferenceServer(ABC):
         return variables
 
     def _engine_inference_backend(self, spec) -> Optional[InferenceBackend]:
-        """The backend row of the group's engine, for a member that is not one.
+        """Resolve the selected image backend in the deployment owner's scope.
 
-        This server was handed the row for its *own* backend, and a managed
-        router's own backend is `custom` — which has no row, so what it was
-        handed is None. That is correct for launching it and useless for
-        answering "which image do the engines run", which is the only thing
-        the router needs the row for: a custom backend version's image lives
-        nowhere else. The runner catalog cannot stand in, because a
-        user-defined version is by definition not in it.
+        An independent Router may already carry this row. An inheriting Router
+        needs the parent backend's row to resolve its image, even though its
+        executor is Custom and its command comes from the PD recipe.
         """
         name = get_backend(spec)
         if self.inference_backend and self.inference_backend.backend_name == name:
@@ -1951,24 +2034,26 @@ exec "$@"
         if not service_version:
             return
         managed = get_model_instance_workloads(self._model_instance) is not None
+        from gpustack.schemas.models import find_role
+
+        spec = self._model_spec or self._model
+        role = find_role(spec, getattr(self._model_instance, "role", None))
+        independent_backend = role is not None and role.backend is not None
         try:
             if managed:
                 self._update_model_instance(
                     self._model_instance.id, backend_version=service_version
                 )
             if not self._model.backend_version:
-                # Write the *unprojected* model back. `self._model` carries the
-                # role's overrides merged in, so sending it as a ModelUpdate
-                # would persist one role's engine parameters, env and image as
-                # the Model-level spec — silently, and for every other role to
-                # then inherit. The non-table projection class cannot prevent
-                # this one: the write goes out over HTTP, not through a
-                # session. A role that overrides `backend_version` never
-                # reaches here anyway, since the value is then already set.
-                spec = self._model_spec or self._model
-                spec.backend_version = service_version
+                # A role's Auto resolution belongs on its instance. Writing
+                # it onto the deployment would change the defaults its
+                # siblings inherit, and would freeze this role's Auto choice.
                 self._model.backend_version = service_version
-                self._clientset.models.update(spec.id, ModelUpdate(**spec.model_dump()))
+                if not independent_backend:
+                    spec.backend_version = service_version
+                    self._clientset.models.update(
+                        spec.id, ModelUpdate(**spec.model_dump())
+                    )
             if not managed and not self._model_instance.backend_version:
                 self._update_model_instance(
                     self._model_instance.id, backend_version=service_version
@@ -2052,6 +2137,21 @@ exec "$@"
         If the deployer is docker, transform the generic WorkloadPlan to DockerWorkloadPlan,
         and fill the pause image and restart image with registry override.
         """
+        if calculate_group_recovery_policy(self._model_instance, None) is not None:
+            current = self._clientset.model_instances.get(
+                id=self._model_instance.id, use_cache=False
+            )
+            if (
+                (current.restart_count or 0)
+                != (self._model_instance.restart_count or 0)
+                or current.state == ModelInstanceStateEnum.ERROR
+                or current.draining_since is not None
+                or model_instance_legacy_stop(current) is not None
+                or self._worker.id not in member_worker_ids(current)
+                or current.distributed_servers.group_recovery
+                != self._model_instance.distributed_servers.group_recovery
+            ):
+                raise ModelInstanceStateError()
         selector = getattr(self._model, "gpu_type_selector", None)
         if selector is not None and not accelerator_free:
             # Hand the operator InstanceType name to the runtime; the
@@ -2197,7 +2297,7 @@ def read_lora_max_rank(paths: List[str]) -> Optional[int]:
     return max_rank
 
 
-def _refuse_unrendered_router(model, instance) -> None:
+def _refuse_unrendered_router(model, instance, *, command_rendered=False) -> None:
     """The same rule as `_refuse_unrendered`, at the second place it can break.
 
     A router does not go through the injector, so the injector's check never
@@ -2219,7 +2319,7 @@ def _refuse_unrendered_router(model, instance) -> None:
     from gpustack.worker.pd_injection import _ANY_PLACEHOLDER, PDInjectionError
 
     unrendered = []
-    for field in ("image_name", "run_command"):
+    for field in ("image_name",) if command_rendered else ("image_name", "run_command"):
         for match in _ANY_PLACEHOLDER.finditer(str(getattr(model, field, "") or "")):
             unrendered.append(f"{field}={match.group(0)}")
     for name, value in sorted((getattr(model, "env", None) or {}).items()):
