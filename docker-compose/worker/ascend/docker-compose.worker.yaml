@@ -20,7 +20,7 @@ services:
       - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
     command:
       - --server-url
-      - http://202.115.132.37:8888
+      - https://aicluster.cdut.edu.cn
       - --worker-ip
       - 202.115.138.84
 

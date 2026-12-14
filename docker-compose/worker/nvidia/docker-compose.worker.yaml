@@ -17,7 +17,7 @@ services:
       # 映射你已有的本地模型目录
       - /home/huggingface/hf_model:/home/huggingface/hf_model
     command: >
-      --server-url http://202.115.132.37:8888
+      --server-url https://aicluster.cdut.edu.cn
       --worker-ip 202.115.138.34
 
 volumes:
