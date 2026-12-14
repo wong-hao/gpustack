@@ -271,6 +271,10 @@ EOF
 ## Install s6-overlay
 
 ARG S6_OVERLAY_VERSION=3.2.1.0
+# Base URL for the s6-overlay release assets. Point it at a mirror or a GitHub
+# release proxy when github.com is slow or unreachable; it must serve
+# ``s6-overlay-<arch>.tar.xz`` under the path used below.
+ARG S6_OVERLAY_DOWNLOAD_BASE_URL=""
 RUN set -eux; \
     case "${TARGETARCH}" in \
         amd64)   S6_ARCH="x86_64" ;; \
@@ -283,7 +287,7 @@ RUN set -eux; \
         ;; \
     esac; \
     echo "Installing s6-overlay ${S6_OVERLAY_VERSION} for arch: ${S6_ARCH} (from TARGETARCH=${TARGETARCH})"; \
-    base_url="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
+    base_url="${S6_OVERLAY_DOWNLOAD_BASE_URL:-https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}}"; \
     for pkg in noarch ${S6_ARCH}; do \
         wget -q -O "/tmp/s6-overlay-${pkg}.tar.xz" "${base_url}/s6-overlay-${pkg}.tar.xz"; \
     done \
