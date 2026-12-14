@@ -13,10 +13,10 @@ template: overview.html
 
 <p align="center">
   <a href="https://github.com/gpustack/gpustack/blob/main/LICENSE" target="_blank">
-    <img alt="License" src="https://img.shields.io/github/license/gpustack/gpustack?logo=github&logoColor=white&label=License&color=blue">
+    <img alt="License" src="assets/vendor/badge-license.svg">
   </a>
   <a href="https://discord.gg/VXYJzuaqwD" target="_blank">
-    <img alt="Discord" src="https://img.shields.io/badge/Discord-GPUStack-blue?logo=discord&logoColor=white">
+    <img alt="Discord" src="assets/vendor/badge-discord.svg">
   </a>
 </p>
 
