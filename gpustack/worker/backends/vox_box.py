@@ -5,6 +5,7 @@ from typing import Optional, List, Dict, Tuple
 from gpustack.schemas.models import ModelInstanceDeploymentMetadata
 from gpustack.utils.command import extend_args_no_exist, format_backend_parameters
 from gpustack.utils.envs import sanitize_env
+from gpustack.utils.runtime import set_container_rdma
 from gpustack.worker.backends.base import InferenceServer
 
 from gpustack_runtime.deployer import (
@@ -34,11 +35,7 @@ class VoxBoxServer(InferenceServer):
 
         env = self._get_configured_env()
 
-        command = None
-        if self.inference_backend:
-            command = self.inference_backend.get_container_entrypoint(
-                self._model.backend_version
-            )
+        command = self._get_configured_entrypoint()
 
         command_script = self._get_serving_command_script(env)
 
@@ -117,6 +114,8 @@ class VoxBoxServer(InferenceServer):
             mounts=mounts,
             ports=ports,
         )
+        if self._should_enable_rdma(resources):
+            set_container_rdma(run_container)
 
         logger.info(f"Creating VoxBox container workload: {deployment_metadata.name}")
         logger.info(
@@ -153,7 +152,7 @@ class VoxBoxServer(InferenceServer):
             self._config.data_dir,
         ]
         # Allow version-specific command override if configured (before appending extra args)
-        arguments = self.build_versioned_command_args(
+        arguments, _ = self.build_versioned_command_args(
             arguments,
             model_path=self._model_path,
             port=port,

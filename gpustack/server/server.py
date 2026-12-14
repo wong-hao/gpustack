@@ -17,7 +17,7 @@ import tenacity
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from gpustack.gpu_instances import sync_builtin_templates_to_db
-from gpustack.logging import setup_logging
+from gpustack.logging import setup_logging, uvicorn_log_config
 from gpustack.schemas.users import (
     User,
     get_default_cluster_principal,
@@ -52,7 +52,7 @@ from gpustack.server.services import provision_bootstrap_admin_orgs
 from gpustack.config.config import Config
 from gpustack.schemas.config import GatewayModeEnum
 from gpustack.config import registration
-from gpustack.server.pd_mode_catalog import load_pd_modes
+from gpustack.server.pd.mode_catalog import load_pd_modes
 from gpustack.server.controllers import (
     CacheServiceController,
     ModelController,
@@ -63,6 +63,7 @@ from gpustack.server.controllers import (
     WorkerPoolController,
     InferenceBackendController,
     RunnerSourceController,
+    RouterSourceController,
     CacheProviderSourceController,
     CatalogSourceController,
     ModelRouteController,
@@ -79,6 +80,7 @@ from gpustack.schemas.catalog_source import normalize_catalog_yaml
 from gpustack.server.catalog import read_builtin_catalog_text
 from gpustack.server.db import async_session
 from gpustack.server.gateway_auth_reconciler import GatewayAuthReconciler
+from gpustack.server.video_model_categories import VideoCategoryReconciler
 from gpustack.server.lora_model_routes import (
     cleanup_orphan_lora_routes,
     create_lora_model_routes,
@@ -266,6 +268,7 @@ class Server:
         self._coordinator = None
         self._leader_election_task = None
         self._leader_ai_proxy_cleanup_task = None
+        self._benchmark_monitoring_archiver_task = None
 
     @property
     def all_processes(self):
@@ -330,6 +333,7 @@ class Server:
         await self._start_leader_only_tasks()
 
         # These tasks can run on all instances
+        self._start_benchmark_monitoring_archiver()
         self._start_worker_status_flusher()
         self._start_gateway_metrics_flusher()
         self._start_metrics_exporter()
@@ -351,6 +355,7 @@ class Server:
             port=self._config.get_api_port(),
             access_log=False,
             log_level="error",
+            log_config=uvicorn_log_config(),
         )
 
         setup_logging()
@@ -516,6 +521,9 @@ class Server:
         )
         tasks.append(asyncio.create_task(runner_source_controller.start()))
 
+        router_source_controller = RouterSourceController()
+        tasks.append(asyncio.create_task(router_source_controller.start()))
+
         gpu_instance_controller = GPUInstanceController(self._config)
         tasks.append(asyncio.create_task(gpu_instance_controller.start()))
 
@@ -537,6 +545,8 @@ class Server:
 
         cache_service_controller = CacheServiceController(self._config)
         tasks.append(asyncio.create_task(cache_service_controller.start()))
+
+        tasks.append(asyncio.create_task(VideoCategoryReconciler().start()))
 
         logger.debug("Controllers started.")
         return tasks
@@ -1576,6 +1586,10 @@ class Server:
             "worker",
             "model",
             "modelinstance",
+            "cacheservice",
+            "cacheserviceinstance",
+            "gpuinstance",
+            "gpuinstancepersistentvolume",
             "modelroute",
             "modelroutetarget",
             "workerpool",
@@ -1626,6 +1640,18 @@ class Server:
             "jwt_secret_key must be explicitly set in distributed mode. "
             "Mount a Kubernetes Secret or pass it via the --jwt-secret-key flag "
             "or set the GPUSTACK_JWT_SECRET_KEY environment variable."
+        )
+
+    def _start_benchmark_monitoring_archiver(self):
+        task = self._benchmark_monitoring_archiver_task
+        if task is not None and not task.done():
+            return
+        from gpustack.server.benchmark_monitoring_archiver import (
+            BenchmarkMonitoringArchiver,
+        )
+
+        self._benchmark_monitoring_archiver_task = self._create_async_task(
+            BenchmarkMonitoringArchiver(self._config).run()
         )
 
     async def _start_leader_only_tasks(self):

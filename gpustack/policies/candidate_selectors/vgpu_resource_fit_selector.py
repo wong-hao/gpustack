@@ -3,6 +3,7 @@ import math
 import re
 from typing import List, Optional
 
+from gpustack.utils.inference_backend import ScopedBackendFamilies
 from gpustack.policies.resource_view import ResourceView
 from gpustack.config.config import Config
 from gpustack.policies.base import (
@@ -156,8 +157,17 @@ class VGPUResourceFitSelector(ScheduleCandidatesSelector):
         model_instances: List[ModelInstance],
         *,
         resource_view: ResourceView,
+        backend_family: Optional[str] = None,
+        families_by_owner: Optional[ScopedBackendFamilies] = None,
     ):
-        super().__init__(config, model, model_instances, resource_view=resource_view)
+        super().__init__(
+            config,
+            model,
+            model_instances,
+            resource_view=resource_view,
+            backend_family=backend_family,
+            families_by_owner=families_by_owner,
+        )
         self._messages: List[str] = []
         self._vram_claim = 0
         self._ram_claim = 0
@@ -454,4 +464,5 @@ class VGPUResourceFitSelector(ScheduleCandidatesSelector):
             gpu_type=gpu_type,
             computed_resource_claim=self._create_slice_claim(),
             subordinate_workers=subordinates or None,
+            estimated_vram_claim=getattr(self, "_vram_claim", None) or None,
         )

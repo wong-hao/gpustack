@@ -34,10 +34,13 @@ from gpustack.gateway.client import (
 )
 from gpustack.gateway.labels_annotations import managed_labels, match_labels
 from gpustack.gateway.utils import (
+    async_video_regexes,
     default_mcp_bridge_name,
+    model_route_ingress_prefix,
     openai_model_prefixes,
     anthropic_model_exact,
     apply_ai_proxy_override,
+    attribution_headers,
     gpustack_ai_proxy_name,
     gpustack_generic_proxy_router_name,
     mcp_ingress_equal,
@@ -413,7 +416,14 @@ def ai_statistics_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
 def model_pre_route_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
     resource_name = "gpustack-set-model-pre-route"
     enabled_path_suffixes = supported_openai_routes + supported_anthropic_routes
-    enabled_path_prefixes = ["/model/proxy"]
+    # Suffixes cover every body-driven request (the path ends in the
+    # endpoint). The async video follow-ups do not: /v1/videos/{id} and
+    # /v1/videos/{id}/content carry the job id after the endpoint, so they
+    # need a prefix. Without the header this plugin writes, a Worker in
+    # WORKER/TUNNEL proxy mode has no port to serve the request on and
+    # answers 404 -- the job can be created but never polled, downloaded or
+    # cancelled.
+    enabled_path_prefixes = ["/model/proxy", "/v1/videos/"]
     expected_spec = WasmPluginSpec(
         defaultConfig={
             'clusterNameHeader': router_header_key,
@@ -572,6 +582,16 @@ def generic_proxy_router_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
        ``prefix`` but does match ``enableOnPathSuffix``, the ``model`` field
        is read from the JSON / multipart body and projected into
        ``targetHeader``. Used by the standard OpenAI / Anthropic AI routes.
+    3. **Self-routing video job IDs**: an asynchronous video job's id only
+       exists on the instance that created it, and the follow-ups carry
+       nothing but the id. ``videoRegexes`` match a follow-up's path, the
+       route id inside the id is resolved through ``aliasNameMapping`` and
+       the target is published for gpustack-lb as a pin; a create's response
+       ``id`` is wrapped only on routes whose Envoy name starts with
+       ``videoIdRewriteOnRouteNamePrefix`` (GPUStack's model-route ingresses,
+       the digits after the prefix being the route id). Deployment-level
+       config; which routes take part is ``aliasNameMapping`` (see
+       ``route_alias_enabled``). See ``async_video_regexes`` for the id shape.
 
     Priority 900 matches model-router's original slot, so downstream plugins
     (ext-auth at 360, rate-limit ~600) keep observing the resolved model name
@@ -603,7 +623,15 @@ def generic_proxy_router_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
             enableOnPathSuffix:
               - /v1/chat/completions
               - /v1/messages
+              - /v1/videos
               - ...
+            videoRegexes:
+              - regex: '^/v1/videos/gpustack_(?P<target>[^_]+)_(?P<origin>[^/]+)$'
+                path: "/v1/videos/{origin}"
+              - regex: '^/v1/videos/gpustack_(?P<target>[^_]+)_(?P<origin>[^/]+)/content$'
+                path: "/v1/videos/{origin}/content"
+            videoIdRewriteOnRouteNamePrefix:
+              - ai-route-route-
             aliasNameMapping:
               "1": "route-one"
               "2": "route-two"
@@ -620,6 +648,12 @@ def generic_proxy_router_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
             "prefix": "/model/proxy/",
             "targetHeader": "x-higress-llm-model",
             "enableOnPathSuffix": enabled_path_suffixes,
+            # The two video keys go together: a router that predates them
+            # ignores both and the video branch never runs; a router that
+            # knows them rejects one without the other. Both are refreshed
+            # from here on every start (``generic_proxy_router_spec_diff``).
+            "videoRegexes": [dict(rule) for rule in async_video_regexes],
+            "videoIdRewriteOnRouteNamePrefix": [model_route_ingress_prefix],
             "aliasNameMapping": {},
         },
         defaultConfigDisable=False,
@@ -646,6 +680,10 @@ def token_usage_plugin(cfg: Config) -> Tuple[str, WasmPluginSpec]:
             'header_add': {
                 GATEWAY_AUTH_TOKEN_HEADER: cfg.get_derived_gateway_token(),
             },
+            # Which request headers land on each usage-detail row as tags.
+            # The operator's list when configured, else the client's user
+            # agent — see ``attribution_headers``.
+            'attributionHeaders': attribution_headers(cfg),
         },
         defaultConfigDisable=False,
         failStrategy="FAIL_OPEN",
@@ -739,6 +777,27 @@ async def ensure_tls_secret(cfg: Config, api_client: k8s_client.ApiClient):
             )
 
 
+_DEFAULT_DOWNSTREAM_IDLE_TIMEOUT = 1800
+
+
+def desired_downstream_idle_timeout(cfg: Config) -> int:
+    """Compute Higress ``downstream.idleTimeout`` in seconds.
+
+    Keep the larger of ``PROXY_TIMEOUT`` (falling back to 1800 seconds if
+    non-positive) and ``log_stream_timeout_seconds`` so a live log stream
+    configured above ``PROXY_TIMEOUT`` is not closed early by the gateway
+    while idle. When ``log_stream_timeout_seconds == 0``, this matches the
+    server's idle read bound without disabling idle connection reaping
+    globally.
+    """
+    base = (
+        envs.PROXY_TIMEOUT
+        if envs.PROXY_TIMEOUT > 0
+        else _DEFAULT_DOWNSTREAM_IDLE_TIMEOUT
+    )
+    return max(base, cfg.log_stream_timeout_seconds)
+
+
 async def ensure_gateway_timeout(cfg: Config, api_client: k8s_client.ApiClient):
     namespace = cfg.gateway_namespace
     higress_config_name = "higress-config"
@@ -752,20 +811,15 @@ async def ensure_gateway_timeout(cfg: Config, api_client: k8s_client.ApiClient):
         should_update = False
         config_data: str = higress_config.data["higress"]
         config = yaml.safe_load(config_data)
-        idle_timeout = (
-            config.get("downstream", {}).get("idleTimeout")
-            if isinstance(config, dict)
-            else None
-        )
-        if idle_timeout is None or str(idle_timeout) != f"{envs.PROXY_TIMEOUT}":
-            config.setdefault("downstream", {})["idleTimeout"] = envs.PROXY_TIMEOUT
+        if not isinstance(config, dict):
+            config = {}
+        desired_idle_timeout = desired_downstream_idle_timeout(cfg)
+        idle_timeout = config.get("downstream", {}).get("idleTimeout")
+        if idle_timeout is None or str(idle_timeout) != f"{desired_idle_timeout}":
+            config.setdefault("downstream", {})["idleTimeout"] = desired_idle_timeout
             higress_config.data["higress"] = yaml.safe_dump(config)
             should_update = True
-        upstream_idle_timeout = (
-            config.get("upstream", {}).get("idleTimeout")
-            if isinstance(config, dict)
-            else None
-        )
+        upstream_idle_timeout = config.get("upstream", {}).get("idleTimeout")
         if (
             upstream_idle_timeout is None
             or str(upstream_idle_timeout) != f"{envs.PROXY_UPSTREAM_IDLE_TIMEOUT}"
