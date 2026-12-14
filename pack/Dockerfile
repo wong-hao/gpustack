@@ -50,6 +50,9 @@ FROM grafana/tempo:${TEMPO_VERSION} AS tempo
 # GitHub release tarball: it is the same build, and Docker Hub is reachable
 # from networks that rate-limit GitHub release assets.
 FROM prom/prometheus:v${PROMETHEUS_VERSION} AS prometheus
+# Grafana ships the same binaries and static assets in its official image; the
+# release tarball on dl.grafana.com is a 180MB download on the critical path.
+FROM grafana/grafana:${GRAFANA_VERSION} AS grafana
 
 FROM ubuntu:24.04@sha256:d1e2e92c075e5ca139d51a140fff46f84315c0fdce203eab2807c7e495eff4f9 AS base
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
@@ -546,33 +549,21 @@ RUN <<EOF
     apt-get update -y && apt-get install -y --no-install-recommends \
         fontconfig
 
-    case "${TARGETARCH}" in
-        amd64)
-            GRAFANA_ARCH="amd64"
-            ;;
-        arm64)
-            GRAFANA_ARCH="arm64"
-            ;;
-        *)
-            echo "Unsupported TARGETARCH: ${TARGETARCH}"
-            exit 1
-            ;;
-    esac
-
-    curl --retry 3 --retry-connrefused -fL \
-        "https://dl.grafana.com/oss/release/grafana-${GRAFANA_VERSION}.linux-${GRAFANA_ARCH}.tar.gz" \
-        | tar -zx -C /opt
-    mv "/opt/grafana-${GRAFANA_VERSION}" /opt/grafana
-    ln -s /opt/grafana/bin/grafana-server /usr/local/bin/grafana-server
-    ln -s /opt/grafana/bin/grafana-cli /usr/local/bin/grafana-cli
-
-    mkdir -p /etc/grafana
-    cp /opt/grafana/conf/sample.ini /etc/grafana/grafana.ini.sample
-
     rm -rf /var/tmp/* \
         && rm -rf /tmp/* \
         && rm -rf /var/cache/apt
 EOF
+
+COPY --from=grafana /usr/share/grafana /opt/grafana
+
+RUN set -eux; \
+    ln -s /opt/grafana/bin/grafana-server /usr/local/bin/grafana-server; \
+    ln -s /opt/grafana/bin/grafana-cli /usr/local/bin/grafana-cli; \
+    mkdir -p /etc/grafana; \
+    sample=/opt/grafana/conf/sample.ini; \
+    [ -f "$sample" ] || sample=/opt/grafana/conf/defaults.ini; \
+    cp "$sample" /etc/grafana/grafana.ini.sample; \
+    grafana-server -v
 
 COPY --from=prometheus /bin/prometheus /usr/local/bin/prometheus
 COPY --from=prometheus /bin/promtool /usr/local/bin/promtool
