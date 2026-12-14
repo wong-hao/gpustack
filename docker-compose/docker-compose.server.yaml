@@ -6,7 +6,17 @@ services:
     volumes:
       - gpustack-data:/var/lib/gpustack
     ports:
-      - "80:80"
+      - "127.0.0.1:8888:80"
+    networks:
+      - gpustack-server-network
+      - shared_net
 
 volumes:
   gpustack-data: {}
+
+networks:
+  gpustack-server-network:
+    driver: bridge
+
+  shared_net:
+    external: true
