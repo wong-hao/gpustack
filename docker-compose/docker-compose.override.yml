@@ -20,6 +20,10 @@ services:
         GO_DOWNLOAD_URL: https://golang.google.cn/dl
         PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
         UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
+        # The docs stage copies no .git, so it needs an explicit commit stamp.
+        # Pass GIT_COMMIT=$(git rev-parse HEAD) to stamp the real commit; the
+        # fallback keeps a plain `up --build` working.
+        GIT_COMMIT: ${GIT_COMMIT:-local}
         # Route the remaining GitHub/PyPI downloads through a proxy when one
         # is available; BuildKit applies these to every build step.
         # HTTP_PROXY: http://<proxy>:<port>
