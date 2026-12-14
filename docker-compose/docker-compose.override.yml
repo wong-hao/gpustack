@@ -1,0 +1,21 @@
+# Build the GPUStack image from this checkout so local changes take effect
+# without publishing to a registry.
+#
+# Usage, from this directory:
+#   docker compose -f docker-compose.server.yaml \
+#     -f docker-compose.override.yml up --build -d
+#
+# Set GPUSTACK_SOURCE_DIR when the source tree is not the parent of this
+# directory (the compose project resolves the context against the first
+# compose file's directory).
+services:
+  gpustack-server:
+    image: gpustack/gpustack:cas
+    build:
+      context: ${GPUSTACK_SOURCE_DIR:-..}
+      dockerfile: pack/Dockerfile
+      shm_size: "16gb"
+      ulimits:
+        nofile:
+          soft: 65536
+          hard: 65536

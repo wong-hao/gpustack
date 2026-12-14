@@ -7,6 +7,17 @@ services:
       - gpustack-data:/var/lib/gpustack
     ports:
       - "127.0.0.1:8888:80"
+    environment:
+      # CAS 单点登录
+      - GPUSTACK_SERVER_EXTERNAL_URL=https://aicluster.cdut.edu.cn
+      - GPUSTACK_CAS_SERVER_URL=https://cas.paas.cdut.edu.cn/cas
+      - GPUSTACK_CAS_CALLBACK_URL=https://aicluster.cdut.edu.cn/auth/cas/callback
+      - GPUSTACK_CAS_LOGOUT_SERVICE_URL=https://aicluster.cdut.edu.cn/
+      - GPUSTACK_CAS_VALIDATE_ENDPOINT=/p3/serviceValidate
+      - GPUSTACK_CAS_FULL_NAME_ATTRIBUTE=name
+      - GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME=统一身份认证（CAS）
+      # 可选：新账号先停用，由管理员启用
+      # - GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE=true
     networks:
       - gpustack-server-network
       - shared_net
