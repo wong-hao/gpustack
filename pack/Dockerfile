@@ -46,6 +46,10 @@ FROM gpustack/mirrored-higress-pilot:${HIGRESS_VERSION} AS pilot
 FROM gpustack/mirrored-higress-gateway:${HIGRESS_VERSION} AS gateway
 FROM grafana/alloy:${ALLOY_VERSION} AS alloy
 FROM grafana/tempo:${TEMPO_VERSION} AS tempo
+# The embedded Prometheus binary comes from the official image rather than the
+# GitHub release tarball: it is the same build, and Docker Hub is reachable
+# from networks that rate-limit GitHub release assets.
+FROM prom/prometheus:v${PROMETHEUS_VERSION} AS prometheus
 
 FROM ubuntu:24.04@sha256:d1e2e92c075e5ca139d51a140fff46f84315c0fdce203eab2807c7e495eff4f9 AS base
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
@@ -136,13 +140,17 @@ EOF
 
 ## Install C buildkit
 
+# CMake tarball base URL. Point this at a mirror (e.g. cmake.org/files/v3.31)
+# when the build host cannot reach GitHub release assets.
+ARG CMAKE_DOWNLOAD_BASE_URL="https://github.com/Kitware/CMake/releases/download/v3.31.7"
+
 RUN <<EOF
     # C buildkit
 
     # Install
     apt-get install -y --no-install-recommends \
         make ninja-build pkg-config ccache
-    curl --retry 3 --retry-connrefused -fL "https://github.com/Kitware/CMake/releases/download/v3.31.7/cmake-3.31.7-linux-$(uname -m).tar.gz" | tar -zx -C /usr --strip-components 1
+    curl --retry 3 --retry-connrefused -fL "${CMAKE_DOWNLOAD_BASE_URL}/cmake-3.31.7-linux-$(uname -m).tar.gz" | tar -zx -C /usr --strip-components 1
 
     # Install dependencies
     apt-get install -y --no-install-recommends \
@@ -525,11 +533,9 @@ RUN <<EOF
 
     case "${TARGETARCH}" in
         amd64)
-            PROM_ARCH="amd64"
             GRAFANA_ARCH="amd64"
             ;;
         arm64)
-            PROM_ARCH="arm64"
             GRAFANA_ARCH="arm64"
             ;;
         *)
@@ -537,13 +543,6 @@ RUN <<EOF
             exit 1
             ;;
     esac
-
-    curl --retry 3 --retry-connrefused -fL \
-        "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-${PROM_ARCH}.tar.gz" \
-        | tar -zx -C /opt
-    mv "/opt/prometheus-${PROMETHEUS_VERSION}.linux-${PROM_ARCH}" /opt/prometheus
-    ln -s /opt/prometheus/prometheus /usr/local/bin/prometheus
-    ln -s /opt/prometheus/promtool /usr/local/bin/promtool
 
     curl --retry 3 --retry-connrefused -fL \
         "https://dl.grafana.com/oss/release/grafana-${GRAFANA_VERSION}.linux-${GRAFANA_ARCH}.tar.gz" \
@@ -559,6 +558,9 @@ RUN <<EOF
         && rm -rf /tmp/* \
         && rm -rf /var/cache/apt
 EOF
+
+COPY --from=prometheus /bin/prometheus /usr/local/bin/prometheus
+COPY --from=prometheus /bin/promtool /usr/local/bin/promtool
 
 ## Install GPUStack
 

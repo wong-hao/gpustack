@@ -18,6 +18,7 @@ services:
         # Mirrors for the build host behind the mainland China network.
         GOPROXY: https://goproxy.cn,direct
         GO_DOWNLOAD_URL: https://golang.google.cn/dl
+        CMAKE_DOWNLOAD_BASE_URL: https://cmake.org/files/v3.31
         PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
         UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
         # The docs stage copies no .git, so it needs an explicit commit stamp.
