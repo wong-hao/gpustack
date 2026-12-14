@@ -341,6 +341,12 @@ class Config(WorkerConfig, BaseSettings):
     # match what's registered on the CAS server, so allow an override
     # for deployments fronted by a proxy that rewrites paths.
     cas_callback_url: Optional[str] = None
+    # ``service`` parameter sent to the CAS server on logout — the URL the
+    # browser is bounced back to once the CAS session ends. Defaults to
+    # ``server_external_url`` when unset. Some CAS service registries
+    # authorize only URLs with a path component, so a trailing-slash form
+    # (e.g. ``https://gpustack.example.com/``) can be configured here.
+    cas_logout_service_url: Optional[str] = None
     # CAS 3.0 ``/p3/serviceValidate`` returns ``<cas:attributes>``;
     # CAS 2.0 ``/serviceValidate`` returns only ``<cas:user>``. We
     # default to 3.0 so the ``cas_*_attribute`` mappings have data to

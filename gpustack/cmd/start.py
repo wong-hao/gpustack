@@ -590,6 +590,12 @@ def start_cmd_options(parser_server: argparse.ArgumentParser):
         default=get_gpustack_env("CAS_CALLBACK_URL"),
     )
     server_group.add_argument(
+        "--cas-logout-service-url",
+        type=str,
+        help="CAS service URL sent on logout, which the CAS server redirects back to. Defaults to the server external URL when unset; use a trailing-slash form when the CAS service registry requires a path.",
+        default=get_gpustack_env("CAS_LOGOUT_SERVICE_URL"),
+    )
+    server_group.add_argument(
         "--cas-validate-endpoint",
         type=str,
         help="CAS ticket validation endpoint, relative to --cas-server-url. Default: '/p3/serviceValidate' (CAS 3.0, returns attributes). Use '/serviceValidate' for pre-3.0 servers.",
@@ -1062,6 +1068,7 @@ def set_server_options(args, config_data: dict):
         "saml_security",
         "cas_server_url",
         "cas_callback_url",
+        "cas_logout_service_url",
         "cas_validate_endpoint",
         "cas_username_attribute",
         "cas_full_name_attribute",

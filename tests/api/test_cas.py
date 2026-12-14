@@ -1,6 +1,7 @@
 """Unit tests for the CAS (Central Authentication Service) flow in
 :mod:`gpustack.routes.auth`. Mock-based; no live CAS server required."""
 
+import json
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock
 
@@ -456,6 +457,59 @@ async def test_cas_callback_translates_other_failures_to_auth_failed(monkeypatch
     response = await auth_route.cas_callback(request=request, session=MagicMock())
     assert response.status_code in (302, 303, 307)
     assert response.headers["location"] == auth_route.AUTH_FAILED_LOGIN_URL
+
+
+def _logout_request(server_config) -> MagicMock:
+    """Minimal Request stub for ``logout``: only the server config and the
+    SSO marker cookie are read before the CAS branch builds its redirect."""
+    request = MagicMock()
+    request.app.state.server_config = server_config
+    request.cookies = {auth_route.SSO_LOGIN_COOKIE_NAME: "true"}
+    return request
+
+
+def _cas_logout_config(
+    *,
+    logout_service_url: Optional[str] = None,
+    server_external_url: Optional[str] = "https://gpustack.example.com",
+) -> MagicMock:
+    from gpustack.schemas.users import AuthProviderEnum
+
+    config = MagicMock()
+    config.external_auth_type = AuthProviderEnum.CAS
+    config.cas_server_url = "https://cas.example.com/cas"
+    config.cas_logout_service_url = logout_service_url
+    config.server_external_url = server_external_url
+    return config
+
+
+@pytest.mark.asyncio
+async def test_cas_logout_uses_configured_service_url():
+    """An explicit logout service URL must reach the CAS server verbatim —
+    including a trailing slash, so registries that authorize only URLs with
+    a path component accept the redirect back to the console."""
+    config = _cas_logout_config(logout_service_url="https://gpustack.example.com/")
+
+    response = await auth_route.logout(request=_logout_request(config))
+
+    payload = json.loads(response.body)
+    assert payload["logout_url"] == (
+        "https://cas.example.com/cas/logout"
+        "?service=https%3A%2F%2Fgpustack.example.com%2F"
+    )
+
+
+@pytest.mark.asyncio
+async def test_cas_logout_service_defaults_to_server_external_url():
+    config = _cas_logout_config(logout_service_url=None)
+
+    response = await auth_route.logout(request=_logout_request(config))
+
+    payload = json.loads(response.body)
+    assert payload["logout_url"] == (
+        "https://cas.example.com/cas/logout"
+        "?service=https%3A%2F%2Fgpustack.example.com"
+    )
 
 
 class _AsyncClientFake:

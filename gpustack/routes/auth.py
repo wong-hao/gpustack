@@ -1281,8 +1281,13 @@ async def logout(request: Request):
     elif config.external_auth_type == AuthProviderEnum.CAS and config.cas_server_url:
         # CAS Single Sign-Out: the browser hits ``{cas}/logout?service=…``
         # which terminates the CAS session and bounces back to ``service``.
+        # Some registries authorize only service URLs with a path
+        # component, so allow an explicit override of the default
+        # ``server_external_url``.
         base = config.cas_server_url.rstrip("/")
-        redirect_uri = str(config.server_external_url or request.base_url)
+        redirect_uri = config.cas_logout_service_url or str(
+            config.server_external_url or request.base_url
+        )
         external_logout_url = f"{base}/logout?service={quote(redirect_uri, safe='')}"
     sso_login = request.cookies.get(SSO_LOGIN_COOKIE_NAME)
     content = json.dumps({"logout_url": external_logout_url}) if sso_login else ""

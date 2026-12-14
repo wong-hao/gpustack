@@ -199,7 +199,7 @@ sudo docker run -d --name gpustack \
 
 GPUStack supports CAS (Central Authentication Service) protocol versions 2.0 and 3.0. The login flow redirects the browser to `<cas-server-url>/login?service=<gpustack-callback>`; on success, GPUStack exchanges the returned service ticket via the standard `/serviceValidate` endpoint and provisions the user from the XML response. The callback URL registered with the CAS server should point to `<server-url>/auth/cas/callback`.
 
-CAS responses are parsed with or without the `cas:` XML namespace, so most servers in the wild work without extra tuning. CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS.
+CAS responses are parsed with or without the `cas:` XML namespace, so most servers in the wild work without extra tuning. CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS. Set `--cas-logout-service-url` when the CAS service registry authorizes only URLs with a path component; the value must match what is registered on the CAS server.
 
 The following CLI flags are available for CAS configuration:
 
@@ -207,6 +207,7 @@ The following CLI flags are available for CAS configuration:
 |-----------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--cas-server-url`                            | CAS server base URL, e.g., `https://cas.example.com/cas`. Setting this enables CAS login.                                                                                                  |
 | `--cas-callback-url` (Optional)               | CAS callback URL registered with the CAS server. Defaults to `<server-url>/auth/cas/callback` at request time when unset.                                                                  |
+| `--cas-logout-service-url` (Optional)         | `service` URL sent to the CAS server on logout, which the CAS server redirects back to. Defaults to `--server-external-url` when unset. Set a trailing-slash form, e.g. `https://gpustack.example.com/`, when the CAS service registry requires a path component. |
 | `--cas-validate-endpoint` (Optional)          | CAS ticket validation endpoint, relative to `--cas-server-url`. Default: `/p3/serviceValidate` (CAS 3.0, returns user attributes). Use `/serviceValidate` only when targeting a pre-CAS-3.0 server. |
 | `--cas-username-attribute` (Optional)         | CAS XML attribute name to use as the GPUStack username. Defaults to the CAS `cas:user` element when unset.                                                                                 |
 | `--cas-full-name-attribute` (Optional)        | CAS XML attribute name to use as the user's full name, e.g., `displayName`. Falls back to a `displayName` attribute if present, otherwise the username.                                    |
@@ -220,6 +221,7 @@ You can also set these options via environment variables instead of CLI flags:
 GPUSTACK_CAS_SERVER_URL="https://cas.example.com/cas"
 # Optional
 GPUSTACK_CAS_CALLBACK_URL="{your-server-url}/auth/cas/callback"
+GPUSTACK_CAS_LOGOUT_SERVICE_URL="{your-server-url}/"  # set when the CAS registry requires a path
 GPUSTACK_CAS_VALIDATE_ENDPOINT="/p3/serviceValidate"
 GPUSTACK_CAS_USERNAME_ATTRIBUTE="uid"
 GPUSTACK_CAS_FULL_NAME_ATTRIBUTE="displayName"
