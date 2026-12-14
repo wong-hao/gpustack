@@ -228,6 +228,10 @@ ENV PIP_NO_CACHE_DIR=1 \
     UV_HTTP_TIMEOUT=500 \
     UV_INDEX_STRATEGY="unsafe-best-match"
 
+# Package index for the build tools installed below. Override it with a mirror
+# when the build host cannot reach pypi.org reliably.
+ARG PIP_INDEX_URL="https://pypi.org/simple"
+
 RUN <<EOF
     # Buildkit
 
@@ -249,7 +253,7 @@ hatchling
 py-spy
 poetry
 EOT
-    pip install -r /tmp/requirements.txt
+    pip install --index-url "${PIP_INDEX_URL}" -r /tmp/requirements.txt
 
     # Cleanup
     rm -rf /var/tmp/* \
@@ -322,6 +326,9 @@ SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 # builds the published images and never goes through hack/package.sh, hack/package.sh
 # covers a local `make package`, and a hand-run docker build has to say so itself.
 ARG GIT_COMMIT
+# Package index for the docs dependency group. Override it with a mirror when
+# the build host cannot reach pypi.org reliably.
+ARG UV_DEFAULT_INDEX="https://pypi.org/simple"
 
 COPY docs/ /workspace/docs/
 COPY docs-i18n/ /workspace/docs-i18n/
@@ -338,6 +345,7 @@ RUN --mount=type=cache,id=gpustack-docs-python,target=/root/.cache \
     export UV_NO_CACHE=0
     export UV_LINK_MODE=copy
     export DOCS_COMMIT="${GIT_COMMIT}"
+    export UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
 
     # The dependency group only, never the project: the site does not import
     # gpustack, and installing it here would drag in its whole runtime tree.
@@ -455,12 +463,15 @@ COPY docker-compose/grafana/grafana_dashboards/ /etc/dashboards/
 ## Install Skopeo
 
 ARG GOPROXY="https://proxy.golang.org,direct"
+# Go toolchain tarball base URL. Point this at a mirror when the build host
+# cannot reach go.dev.
+ARG GO_DOWNLOAD_URL="https://go.dev/dl"
 
 RUN <<EOF
     # Skopeo
 
     # Install Go
-    curl --retry 3 --retry-connrefused -fL "https://go.dev/dl/go1.23.3.${TARGETOS}-${TARGETARCH}.tar.gz" | tar -zx -C /usr/local
+    curl --retry 3 --retry-connrefused -fL "${GO_DOWNLOAD_URL}/go1.23.3.${TARGETOS}-${TARGETARCH}.tar.gz" | tar -zx -C /usr/local
     export PATH="/usr/local/go/bin:${PATH}"
     export GOPROXY="${GOPROXY}"
     export
@@ -552,6 +563,9 @@ EOF
 ## Install GPUStack
 
 ARG UI_DOWNLOAD=true
+# Default package index for uv in this stage. Override it with a mirror when
+# the build host cannot reach pypi.org reliably.
+ARG UV_DEFAULT_INDEX="https://pypi.org/simple"
 
 # Helm is a build dependency, not a runtime one: hack/install.sh packages the
 # GPUStack chart into the UI's static tree, which the server then serves to a
@@ -570,6 +584,7 @@ RUN --mount=type=cache,target=/root/.cache \
     export UV_SYSTEM_PYTHON=1
     export UV_LINK_MODE=copy
     export UI_DOWNLOAD=${UI_DOWNLOAD}
+    export UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
 
     # Build GPUStack with runtime dependencies. The docs stage installs its own.
     cd /workspace/gpustack \

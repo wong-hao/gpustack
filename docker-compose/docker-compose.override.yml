@@ -14,6 +14,17 @@ services:
     build:
       context: ${GPUSTACK_SOURCE_DIR:-..}
       dockerfile: pack/Dockerfile
+      args:
+        # Mirrors for the build host behind the mainland China network.
+        GOPROXY: https://goproxy.cn,direct
+        GO_DOWNLOAD_URL: https://golang.google.cn/dl
+        PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+        UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
+        # Route the remaining GitHub/PyPI downloads through a proxy when one
+        # is available; BuildKit applies these to every build step.
+        # HTTP_PROXY: http://<proxy>:<port>
+        # HTTPS_PROXY: http://<proxy>:<port>
+        # NO_PROXY: localhost,127.0.0.1
       shm_size: "16gb"
       ulimits:
         nofile:
