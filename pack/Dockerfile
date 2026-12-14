@@ -337,6 +337,10 @@ ARG GIT_COMMIT
 # Package index for the docs dependency group. Override it with a mirror when
 # the build host cannot reach pypi.org reliably.
 ARG UV_DEFAULT_INDEX="https://pypi.org/simple"
+# The privacy plugin fetches Mermaid from unpkg.com. Override this with a
+# mirror URL when the build host cannot reach unpkg; the file is written into
+# the plugin's cache under the path it looks up for the unpkg URL.
+ARG MERMAID_ASSET_URL=""
 
 COPY docs/ /workspace/docs/
 COPY docs-i18n/ /workspace/docs-i18n/
@@ -354,6 +358,13 @@ RUN --mount=type=cache,id=gpustack-docs-python,target=/root/.cache \
     export UV_LINK_MODE=copy
     export DOCS_COMMIT="${GIT_COMMIT}"
     export UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
+
+    # Seed the privacy plugin's cache for assets the build host cannot fetch.
+    if [[ -n "${MERMAID_ASSET_URL}" ]]; then
+        mkdir -p /workspace/.cache/plugin/privacy/assets/external/unpkg.com/mermaid@11/dist
+        curl -fsSL --retry 3 --retry-connrefused "${MERMAID_ASSET_URL}" \
+            -o /workspace/.cache/plugin/privacy/assets/external/unpkg.com/mermaid@11/dist/mermaid.min.js
+    fi
 
     # The dependency group only, never the project: the site does not import
     # gpustack, and installing it here would drag in its whole runtime tree.

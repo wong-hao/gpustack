@@ -19,6 +19,7 @@ services:
         GOPROXY: https://goproxy.cn,direct
         GO_DOWNLOAD_URL: https://golang.google.cn/dl
         CMAKE_DOWNLOAD_BASE_URL: https://cmake.org/files/v3.31
+        MERMAID_ASSET_URL: https://registry.npmmirror.com/mermaid/11.12.2/files/dist/mermaid.min.js
         PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
         UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
         # The docs stage copies no .git, so it needs an explicit commit stamp.

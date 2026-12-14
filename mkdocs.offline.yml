@@ -40,7 +40,8 @@ extra:
 plugins:
   # Downloads every external asset at build time and rewrites the references to
   # the local copies. It finds more than a hand-written inventory does: besides
-  # tablesort, the pages here reach out for Mermaid and the shields.io badges.
+  # Mermaid, the pages here reach out for the shields.io badges. Tablesort is
+  # vendored under docs/assets/vendor/ so the build never needs unpkg for it.
   # KaTeX and its fonts are shared local assets under docs/assets/katex/.
   #
   # The cost is that this build needs network access. Its cache
