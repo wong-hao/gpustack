@@ -6,7 +6,7 @@ translation_status: translated
 <br>
 
 <p align="center">
-    <img alt="GPUStack" src="https://raw.githubusercontent.com/gpustack/gpustack/main/docs/assets/gpustack-logo.png" width="300px"/>
+    <img alt="GPUStack" src="assets/gpustack-logo.png" width="300px"/>
 </p>
 
 <br>
