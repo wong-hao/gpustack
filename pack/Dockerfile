@@ -592,7 +592,11 @@ RUN --mount=type=cache,target=/root/.cache \
     export UV_SYSTEM_PYTHON=1
     export UV_LINK_MODE=copy
     export UI_DOWNLOAD=${UI_DOWNLOAD}
-    export UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
+    # ``make build`` runs ``uv sync --locked``, which rejects a lockfile whose
+    # recorded index differs from the configured default. Keep the upstream
+    # index for that step and use the mirror only for the project install.
+    uv_install_index="${UV_DEFAULT_INDEX}"
+    unset UV_DEFAULT_INDEX
 
     # Build GPUStack with runtime dependencies. The docs stage installs its own.
     cd /workspace/gpustack \
@@ -600,6 +604,9 @@ RUN --mount=type=cache,target=/root/.cache \
         && UV_NO_DEV=1 make build
 
     # Install GPUStack.
+    if [ -n "${uv_install_index}" ]; then
+        export UV_DEFAULT_INDEX="${uv_install_index}"
+    fi
     uv pip install --no-build-isolation --extra-index-url https://download.pytorch.org/whl/cpu/ \
         /workspace/gpustack/dist/*.whl
 
