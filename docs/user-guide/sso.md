@@ -201,6 +201,8 @@ GPUStack supports CAS (Central Authentication Service) protocol versions 2.0 and
 
 CAS responses are parsed with or without the `cas:` XML namespace, so most servers in the wild work without extra tuning. CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS. Set `--cas-logout-service-url` when the CAS service registry authorizes only URLs with a path component; the value must match what is registered on the CAS server.
 
+When CAS is the active provider, a browser without a valid GPUStack session is sent to the CAS login before the console loads: the console entry at `/` hands it over, and `/cas` is a stable alias for the same redirect that link builders and reverse-proxy policies can use. `/#/login` stays reachable for the local account form, which is also where the SSO button is shown. A browser holding a valid session loads the console directly.
+
 The following CLI flags are available for CAS configuration:
 
 | <div style="width:200px">Flag</div>           | Description                                                                                                                                                                                |

@@ -10,10 +10,14 @@ import anyio
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from jwt import InvalidTokenError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
+
+from gpustack.api.auth import SESSION_COOKIE_NAME
+from gpustack.schemas.principals import AuthProviderEnum
 
 # One year, the conventional "forever" — the longest value HTTP caches are
 # expected to honour.
@@ -31,6 +35,19 @@ CACHE_REVALIDATE = "public, no-cache"
 # in step with it deliberately: the gzip and plain answers to one URL have to
 # agree on the type, including for extensions neither of us recognises.
 FILE_RESPONSE_FALLBACK_MEDIA_TYPE = "application/octet-stream"
+
+# Bootstrap that hands an unauthenticated browser to CAS before the console
+# bundle runs. The fragment after ``#`` never reaches the server, so the entry
+# decision cannot be a redirect on "/": ``#/login`` is the local account form
+# and has to stay reachable, while every other entry signs in through CAS.
+CAS_ENTRY_SCRIPT = (
+    '<script>'
+    '(function () {'
+    'if (window.location.hash.indexOf("#/login") === 0) { return; }'
+    'window.location.replace("/auth/cas/login");'
+    '})();'
+    '</script>'
+)
 
 
 def cache_control_for(path: str) -> str:
@@ -56,6 +73,26 @@ def cache_control_for(path: str) -> str:
     if _CACHE_BUSTED_NAME.search(posixpath.basename(path)):
         return CACHE_FOREVER
     return CACHE_REVALIDATE
+
+
+def has_valid_session_cookie(request: Request) -> bool:
+    """Whether the request carries a console session cookie that still verifies.
+
+    Only the signature and the expiry are checked. What the session may do is
+    the console's and the API's call, so this answers the one entry question —
+    must this browser sign in again — and is never an authorization check.
+    """
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return False
+    jwt_manager = getattr(request.app.state, "jwt_manager", None)
+    if jwt_manager is None:
+        return False
+    try:
+        jwt_manager.decode_jwt_token(token)
+    except InvalidTokenError:
+        return False
+    return True
 
 
 def accepts_gzip(headers: Headers) -> bool:
@@ -293,14 +330,41 @@ def register(app: FastAPI):
             return RedirectResponse(url, headers={"Cache-Control": CACHE_REVALIDATE})
 
     @app.get("/", include_in_schema=False)
-    async def index():
+    async def index(request: Request):
         # Revalidate the entry point on every load. Its own name is fixed
         # while every asset it points at is content-addressed, so a copy
         # reused without asking is what pins a browser to the previous build's
         # bundles after an upgrade. no-cache still permits storing the body —
         # the check settles with a 304, costing a round trip rather than a
         # re-download.
-        return FileResponse(
-            os.path.join(ui_dir, "index.html"),
+        index_path = os.path.join(ui_dir, "index.html")
+        config = getattr(request.app.state, "server_config", None)
+        cas_sign_in = (
+            config is not None
+            and config.external_auth_type == AuthProviderEnum.CAS
+            and bool(config.cas_server_url)
+            and not has_valid_session_cookie(request)
+        )
+        if not cas_sign_in:
+            return FileResponse(
+                index_path,
+                headers={"Cache-Control": CACHE_REVALIDATE},
+            )
+        # The bundle cannot tell that this browser has no session, and fragment
+        # routing means only the document request carries the entry decision.
+        # Stitch the bootstrap into the page rather than redirect from here so
+        # ``#/login`` — the local account form — still loads. It goes into the
+        # head so it runs before the bundle, which would otherwise render the
+        # sign-in page first and only then be navigated away.
+        html = await anyio.Path(index_path).read_text(encoding="utf-8")
+        if "</head>" in html:
+            html = html.replace("</head>", CAS_ENTRY_SCRIPT + "</head>", 1)
+        elif "</body>" in html:
+            html = html.replace("</body>", CAS_ENTRY_SCRIPT + "</body>", 1)
+        else:
+            html = CAS_ENTRY_SCRIPT + html
+        return Response(
+            content=html,
+            media_type="text/html",
             headers={"Cache-Control": CACHE_REVALIDATE},
         )

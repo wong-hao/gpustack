@@ -650,6 +650,9 @@ api_router.include_router(
     cacerts.router, prefix=versioned_prefix, tags=["TLS"], include_in_schema=False
 )
 api_router.include_router(auth.router, prefix="/auth", tags=["Auth"])
+# The root-level CAS entry sits beside the provider's routes but outside
+# ``/auth``: it is the address a browser is sent to, not a protocol endpoint.
+api_router.include_router(auth.cas_entry_router, tags=["Auth"])
 api_router.include_router(
     router=token.router,
     prefix="/token-auth",

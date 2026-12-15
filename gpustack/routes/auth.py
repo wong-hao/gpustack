@@ -467,6 +467,20 @@ oidc_router = APIRouter(dependencies=[Depends(_provider_gate(AuthProviderEnum.OI
 saml_router = APIRouter(dependencies=[Depends(_provider_gate(AuthProviderEnum.SAML))])
 cas_router = APIRouter(dependencies=[Depends(_provider_gate(AuthProviderEnum.CAS))])
 
+# Provider entry for links and for a reverse proxy policy that sends every
+# unauthenticated browser to one stable address, whichever SSO route group is
+# active. Mounted at the root, not under ``/auth``, so the address does not
+# name the protocol.
+cas_entry_router = APIRouter()
+
+
+@cas_entry_router.get('/cas', include_in_schema=False)
+async def cas_entry(request: Request):
+    config: Config = request.app.state.server_config
+    if config.external_auth_type != AuthProviderEnum.CAS or not config.cas_server_url:
+        return RedirectResponse('/')
+    return RedirectResponse('/auth/cas/login')
+
 
 async def init_saml_auth(request: Request):
     """
