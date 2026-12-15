@@ -10,7 +10,7 @@
 # compose file's directory).
 services:
   gpustack-server:
-    image: gpustack/gpustack:cas
+    image: gpustack/gpustack:cdut
     build:
       context: ${GPUSTACK_SOURCE_DIR:-..}
       dockerfile: pack/Dockerfile
