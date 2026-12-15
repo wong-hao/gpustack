@@ -61,6 +61,9 @@ def test_unauthenticated_entry_carries_the_cas_bootstrap(cas_console):
     # The bootstrap hands everything except the local login fragment to CAS.
     assert "/auth/cas/login" in response.text
     assert '"#/login"' in response.text
+    # Only the exact login fragment is exempt: a mistyped "#/login232" must
+    # still be handed to CAS instead of rendering the local form.
+    assert 'hash === "#/login"' in response.text
     # The bundle itself still loads, and the script precedes the body so it runs
     # before the console renders: stitched in, never swapped for a redirect.
     assert response.text.index("/auth/cas/login") < response.text.index("<body>")

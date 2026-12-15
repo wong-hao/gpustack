@@ -38,12 +38,14 @@ FILE_RESPONSE_FALLBACK_MEDIA_TYPE = "application/octet-stream"
 
 # Bootstrap that hands an unauthenticated browser to CAS before the console
 # bundle runs. The fragment after ``#`` never reaches the server, so the entry
-# decision cannot be a redirect on "/": ``#/login`` is the local account form
-# and has to stay reachable, while every other entry signs in through CAS.
+# decision cannot be a redirect on "/": the local account form is exactly
+# ``#/login`` and has to stay reachable, while every other fragment — including
+# a mistyped ``#/login232`` — signs in through CAS.
 CAS_ENTRY_SCRIPT = (
     '<script>'
     '(function () {'
-    'if (window.location.hash.indexOf("#/login") === 0) { return; }'
+    'var hash = window.location.hash;'
+    'if (hash === "#/login" || hash.indexOf("#/login?") === 0) { return; }'
     'window.location.replace("/auth/cas/login");'
     '})();'
     '</script>'
