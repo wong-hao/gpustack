@@ -309,12 +309,14 @@ def test_v24_bundle_adds_only_missing_nullable_columns(monkeypatch, dialect):
     expected = {
         ("inference_backends", "backend_family"): "VARCHAR(255)",
         ("benchmarks", "env"): "JSON",
+        ("workers", "gpu_device_configs"): "JSON",
         ("models", "pd_revision_state"): "JSON",
         ("model_instances", "pd_revision_id"): "INTEGER",
         ("model_revisions", "plan"): "JSON",
         ("runner_override_entries", "artifact"): "JSON",
         ("model_instances", "adapter_state"): "JSON",
         ("benchmarks", "dataset_image"): "JSON",
+        ("model_route_targets", "groups"): "JSON",
     }
     usage_columns = {
         (table, column)
@@ -344,7 +346,10 @@ def test_v24_bundle_adds_only_missing_nullable_columns(monkeypatch, dialect):
         table, column = call.args
         assert column.nullable
         ddl = CreateColumn(column).compile(dialect=dialect)
-        assert str(ddl) == f"{column.name} {expected[table, column.name]}"
+        # A name that is reserved on the dialect (``groups`` on MySQL) is
+        # quoted; the DDL must still name exactly the expected column.
+        quoted = dialect.identifier_preparer.quote(column.name)
+        assert str(ddl) == f"{quoted} {expected[table, column.name]}"
 
     migration.downgrade()
     migration.downgrade()

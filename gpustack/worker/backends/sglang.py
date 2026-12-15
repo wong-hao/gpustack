@@ -36,7 +36,6 @@ from gpustack.schemas.models import (
     ModelInstanceWorkloadStateEnum,
     ROUTER_DEFAULT_CPU,
     ROUTER_DEFAULT_MEMORY,
-    SpeculativeAlgorithmEnum,
     is_image_or_video_model,
     ModelInstanceDeploymentMetadata,
 )
@@ -65,6 +64,7 @@ from gpustack.worker.backends.base import (
 )
 
 from gpustack.utils.model_instance_workers import (
+    SGLANG_SPECULATIVE_ALGORITHM_MAPPING,
     get_model_instance_workloads,
     sglang_policy_parameters,
     sglang_smg_mode,
@@ -420,12 +420,19 @@ class SGLangServer(InferenceServer):
         if self._should_enable_rdma(resources):
             set_container_rdma(run_container)
 
+        host_ipc = self._host_ipc_enabled()
+        shm_size = self._resolve_shm_size(
+            container_config, resources, host_ipc=host_ipc
+        )
+
         logger.info(f"Creating SGLang container workload: {deployment_metadata.name}")
         logger.info(
             f"With image: {image}, "
             f"command: [{' '.join(command) if command else ''}], "
             f"arguments: [{' '.join(command_args) if command_args else ''}], "
             f"ports: [{','.join([str(port.internal) for port in ports])}], "
+            f"shm_size: {self._format_shm_size_for_log(shm_size, host_ipc)}, "
+            f"host_ipc: {host_ipc}, "
             f"envs(inconsistent input items mean unchangeable):{os.linesep}"
             f"{os.linesep.join(f'{k}={v}' for k, v in sorted(sanitize_env(env).items()))}"
         )
@@ -433,8 +440,8 @@ class SGLangServer(InferenceServer):
         workload_plan = WorkloadPlan(
             name=deployment_metadata.name,
             host_network=True,
-            host_ipc=self._host_ipc_enabled(),
-            shm_size=int(container_config.shm_size_gib * (1 << 30)),
+            host_ipc=host_ipc,
+            shm_size=shm_size,
             containers=[run_container],
             run_as_user=container_config.user,
             run_as_group=container_config.group,
@@ -965,14 +972,8 @@ class SGLangServer(InferenceServer):
         if not speculative_config or not speculative_config.enabled:
             return []
 
-        sglang_speculative_algorithm_mapping = {
-            SpeculativeAlgorithmEnum.EAGLE3: "EAGLE3",
-            SpeculativeAlgorithmEnum.MTP: "EAGLE",  # SGLang uses "EAGLE" for MTP
-            SpeculativeAlgorithmEnum.NGRAM: "NGRAM",
-        }
-
         arguments = []
-        method = sglang_speculative_algorithm_mapping.get(
+        method = SGLANG_SPECULATIVE_ALGORITHM_MAPPING.get(
             speculative_config.algorithm, None
         )
         if method:
