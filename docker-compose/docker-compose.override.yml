@@ -19,6 +19,9 @@ services:
         GOPROXY: https://goproxy.cn,direct
         GO_DOWNLOAD_URL: https://golang.google.cn/dl
         S6_OVERLAY_DOWNLOAD_BASE_URL: https://ghproxy.net/https://github.com/just-containers/s6-overlay/releases/download/v3.2.1.0
+        # Git clone mirror: substitutes for https://github.com/ during source
+        # builds (skopeo). Alternatives: https://ghfast.top/
+        GITHUB_GIT_MIRROR: https://ghproxy.net/https://github.com/
         CMAKE_DOWNLOAD_BASE_URL: https://cmake.org/files/v3.31
         MERMAID_ASSET_URL: https://registry.npmmirror.com/mermaid/11.12.2/files/dist/mermaid.min.js
         PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple

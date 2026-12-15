@@ -492,6 +492,11 @@ ARG GOPROXY="https://proxy.golang.org,direct"
 # Go toolchain tarball base URL. Point this at a mirror when the build host
 # cannot reach go.dev.
 ARG GO_DOWNLOAD_URL="https://go.dev/dl"
+# Base URL that git substitutes for ``https://github.com/`` when cloning.
+# Point it at a GitHub git mirror (for example ``https://ghproxy.net/https://github.com/``)
+# when the build host cannot reach github.com; the rewrite also applies to
+# recursive submodule URLs.
+ARG GITHUB_GIT_MIRROR=""
 
 RUN <<EOF
     # Skopeo
@@ -502,10 +507,23 @@ RUN <<EOF
     export GOPROXY="${GOPROXY}"
     export
 
-    # Download
-    git -C /tmp clone --recursive --shallow-submodules \
-        --depth 1 --branch v1.20.0 --single-branch \
-        https://github.com/containers/skopeo.git skopeo
+    # Route GitHub clones through a mirror when the build host cannot reach it.
+    if [ -n "${GITHUB_GIT_MIRROR}" ]; then
+        git config --global url."${GITHUB_GIT_MIRROR}".insteadOf "https://github.com/"
+    fi
+
+    # Download. Retry because a flaky connection drops the TLS handshake mid-clone.
+    for attempt in 1 2 3; do
+        git -C /tmp clone --recursive --shallow-submodules \
+            --depth 1 --branch v1.20.0 --single-branch \
+            https://github.com/containers/skopeo.git skopeo && break
+        rm -rf /tmp/skopeo
+        if [ "${attempt}" -eq 3 ]; then
+            echo >&2 "failed to clone skopeo after 3 attempts"
+            exit 1
+        fi
+        sleep 5
+    done
 
     # Build and install
     pushd /tmp/skopeo \
