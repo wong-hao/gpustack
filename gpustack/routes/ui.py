@@ -340,6 +340,10 @@ def register(app: FastAPI):
         # the check settles with a 304, costing a round trip rather than a
         # re-download.
         index_path = os.path.join(ui_dir, "index.html")
+        headers = {
+            "Cache-Control": CACHE_REVALIDATE,
+            "Link": '</llms.txt>; rel="describedby"',
+        }
         config = getattr(request.app.state, "server_config", None)
         cas_sign_in = (
             config is not None
@@ -348,10 +352,7 @@ def register(app: FastAPI):
             and not has_valid_session_cookie(request)
         )
         if not cas_sign_in:
-            return FileResponse(
-                index_path,
-                headers={"Cache-Control": CACHE_REVALIDATE},
-            )
+            return FileResponse(index_path, headers=headers)
         # The bundle cannot tell that this browser has no session, and fragment
         # routing means only the document request carries the entry decision.
         # Stitch the bootstrap into the page rather than redirect from here so
@@ -368,5 +369,5 @@ def register(app: FastAPI):
         return Response(
             content=html,
             media_type="text/html",
-            headers={"Cache-Control": CACHE_REVALIDATE},
+            headers=headers,
         )
