@@ -25,6 +25,8 @@ services:
 volumes:
   gpustack-data: {}
 
+# The shared network is not created by compose; create it once before starting:
+#   docker network create shared_net
 networks:
   gpustack-server-network:
     driver: bridge
