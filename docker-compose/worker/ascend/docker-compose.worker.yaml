@@ -1,6 +1,6 @@
 services:
   gpustack-worker:
-    image: quay.io/gpustack/gpustack:latest
+    image: quay.io/gpustack/gpustack:dev
     container_name: gpustack-worker
     restart: unless-stopped
     privileged: true

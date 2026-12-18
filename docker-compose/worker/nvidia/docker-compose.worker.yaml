@@ -1,6 +1,6 @@
 services:
   gpustack-worker:
-    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-gpustack}/gpustack:${GPUSTACK_TAG:-latest}
+    image: ${IMAGE_REGISTRY:-docker.io}/${IMAGE_NAMESPACE:-gpustack}/gpustack:${GPUSTACK_TAG:-dev}
     container_name: gpustack-worker
     restart: unless-stopped
     privileged: true
