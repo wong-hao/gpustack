@@ -57,7 +57,7 @@ def test_unauthenticated_entry_carries_the_cas_bootstrap(cas_console):
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    assert response.headers["cache-control"] == CACHE_REVALIDATE
+    assert response.headers["cache-control"] == "private, no-cache"
     # The bootstrap hands everything except the local login fragment to CAS.
     assert "/auth/cas/login" in response.text
     assert '"#/login"' in response.text
@@ -77,6 +77,33 @@ def test_valid_session_cookie_serves_the_bundle_untouched(cas_console):
     response = cas_console.get("/")
 
     assert response.status_code == 200
+    assert response.content == CONSOLE_INDEX
+    assert response.headers["cache-control"] == CACHE_REVALIDATE
+
+
+def test_session_cookie_without_subject_carries_the_cas_bootstrap(cas_console):
+    token = cas_console.app.state.jwt_manager.create_token({"purpose": "other"})
+    cas_console.cookies.set(SESSION_COOKIE_NAME, token)
+
+    response = cas_console.get("/")
+
+    assert response.status_code == 200
+    assert "/auth/cas/login" in response.text
+    assert response.headers["cache-control"] == "private, no-cache"
+
+
+def test_cas_without_server_url_serves_the_bundle_untouched(tmp_path, monkeypatch):
+    client = TestClient(
+        _console_app(
+            tmp_path,
+            monkeypatch,
+            external_auth_type=AuthProviderEnum.CAS,
+            cas_server_url=None,
+        )
+    )
+
+    response = client.get("/")
+
     assert response.content == CONSOLE_INDEX
 
 
@@ -137,7 +164,7 @@ def test_cas_entry_redirects_to_the_login_route():
 
     response = client.get("/cas")
 
-    assert response.status_code == 307
+    assert response.status_code == 302
     assert response.headers["location"] == "/auth/cas/login"
 
 
@@ -150,5 +177,5 @@ def test_cas_entry_falls_back_to_the_console_without_cas(external_auth_type):
 
     response = client.get("/cas")
 
-    assert response.status_code == 307
+    assert response.status_code == 302
     assert response.headers["location"] == "/"

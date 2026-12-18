@@ -30,6 +30,8 @@ _CACHE_BUSTED_NAME = re.compile(r"\.[0-9a-f]{8,}\.")
 
 CACHE_FOREVER = f"public, max-age={IMMUTABLE_MAX_AGE}, immutable"
 CACHE_REVALIDATE = "public, no-cache"
+# For a response whose body depends on the request's session cookie.
+CACHE_REVALIDATE_PRIVATE = "private, no-cache"
 
 # What Starlette's FileResponse settles on when `mimetypes` cannot guess. Kept
 # in step with it deliberately: the gzip and plain answers to one URL have to
@@ -80,9 +82,10 @@ def cache_control_for(path: str) -> str:
 def has_valid_session_cookie(request: Request) -> bool:
     """Whether the request carries a console session cookie that still verifies.
 
-    Only the signature and the expiry are checked. What the session may do is
-    the console's and the API's call, so this answers the one entry question —
-    must this browser sign in again — and is never an authorization check.
+    Only the signature, the expiry and the subject claim are checked. What the
+    session may do is the console's and the API's call, so this answers the one
+    entry question — must this browser sign in again — and is never an
+    authorization check.
     """
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
@@ -91,10 +94,10 @@ def has_valid_session_cookie(request: Request) -> bool:
     if jwt_manager is None:
         return False
     try:
-        jwt_manager.decode_jwt_token(token)
+        payload = jwt_manager.decode_jwt_token(token)
     except InvalidTokenError:
         return False
-    return True
+    return bool(payload.get("sub"))
 
 
 def accepts_gzip(headers: Headers) -> bool:
@@ -331,6 +334,23 @@ def register(app: FastAPI):
                 url += "?" + request.url.query
             return RedirectResponse(url, headers={"Cache-Control": CACHE_REVALIDATE})
 
+    index_cache: dict = {}
+
+    async def _cas_entry_html(index_path: str) -> str:
+        st = os.stat(index_path)
+        key = (st.st_mtime_ns, st.st_size)
+        if index_cache.get("key") == key:
+            return index_cache["html"]
+        html = await anyio.Path(index_path).read_text(encoding="utf-8")
+        if "</head>" in html:
+            html = html.replace("</head>", CAS_ENTRY_SCRIPT + "</head>", 1)
+        elif "</body>" in html:
+            html = html.replace("</body>", CAS_ENTRY_SCRIPT + "</body>", 1)
+        else:
+            html = CAS_ENTRY_SCRIPT + html
+        index_cache.update(key=key, html=html)
+        return html
+
     @app.get("/", include_in_schema=False)
     async def index(request: Request):
         # Revalidate the entry point on every load. Its own name is fixed
@@ -359,15 +379,9 @@ def register(app: FastAPI):
         # ``#/login`` — the local account form — still loads. It goes into the
         # head so it runs before the bundle, which would otherwise render the
         # sign-in page first and only then be navigated away.
-        html = await anyio.Path(index_path).read_text(encoding="utf-8")
-        if "</head>" in html:
-            html = html.replace("</head>", CAS_ENTRY_SCRIPT + "</head>", 1)
-        elif "</body>" in html:
-            html = html.replace("</body>", CAS_ENTRY_SCRIPT + "</body>", 1)
-        else:
-            html = CAS_ENTRY_SCRIPT + html
+        html = await _cas_entry_html(index_path)
         return Response(
             content=html,
             media_type="text/html",
-            headers=headers,
+            headers={**headers, "Cache-Control": CACHE_REVALIDATE_PRIVATE},
         )
