@@ -1,0 +1,26 @@
+services:
+  gpustack-worker:
+    image: quay.io/gpustack/gpustack:dev
+    container_name: gpustack-worker
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    environment:
+      - GPUSTACK_RUNTIME_DEPLOY_MIRRORED_NAME=gpustack-worker
+      - GPUSTACK_TOKEN=gpustack_4c7f53748d77aecf_95670ab648cdb09ced02b901361281c4
+      - GPUSTACK_RUNTIME_DOCKER_RESOURCE_INJECTION_POLICY=CDI
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - gpustack-data:/var/lib/gpustack
+      - /bmcp_lvm_fs/modescope/ms_model:/bmcp_lvm_fs/modescope/ms_model
+      - /bmcp_lvm_fs/gpustack/gpustack_model:/var/lib/gpustack/cache
+      - /usr/local/PPU_SDK:/usr/local/PPU_SDK:ro
+      - /var/run/cdi:/var/run/cdi
+    command:
+      - --server-url
+      - https://aicluster.cdut.edu.cn
+      - --worker-ip
+      - 202.115.138.234
+
+volumes:
+  gpustack-data:
