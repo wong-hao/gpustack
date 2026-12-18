@@ -85,9 +85,9 @@ gpustack-runtime inspect <model instance name>
 
 ## Recover from a Database Migration That Was Stamped but Not Applied
 
-An image built from a newer source tree can run against a database created by an older release. In that case Alembic may already be stamped at the current bundle revision while some steps of that bundle never ran, so `upgrade head` has nothing to do on startup.
+An image built from a newer source tree can run against a database created by an older release, or against one that ran an earlier build of the same unreleased release: an unreleased bundle revision keeps its revision id as new steps are folded into it, so Alembic sees the database stamped at the current bundle revision while some steps of that bundle never ran, and `upgrade head` has nothing to do on startup.
 
-The symptom is a server that logs `Database migration completed` almost instantly and then exits with a missing column, restarting in a loop; a reverse proxy in front of it returns `502 Bad Gateway`.
+The symptom is a server that logs `Database migration completed` almost instantly — well under a second, rather than the seconds a full bundle takes — followed by missing-column errors. If the server touches the missing object during startup it exits and restarts in a loop, and a reverse proxy in front of it returns `502 Bad Gateway`:
 
 ```
 Database migration completed.
@@ -95,7 +95,14 @@ Database migration completed.
 column workers.gpu_device_configs does not exist
 ```
 
-Check the stamped revision and the reported column:
+If the server does not touch it during startup it keeps serving, and only the features that read the new schema fail. API requests come back with an error such as `Unexpected error occurred: ... column catalog_model_entries.payload_hash does not exist`, and background tasks log the same error:
+
+```
+2026-12-18 15:25:14.299584+08:00 - gpustack.api.middlewares - ERROR - Unhandled exception in request GET /v2/model-sets
+asyncpg.exceptions.UndefinedColumnError: column catalog_model_entries.payload_hash does not exist
+```
+
+Check the stamped revision and the column named in the error (add a table check when the error names a missing table):
 
 ```bash
 docker exec gpustack-server psql -h 127.0.0.1 -U root -d gpustack -c "SELECT * FROM alembic_version;"
@@ -105,7 +112,7 @@ docker exec gpustack-server psql -h 127.0.0.1 -U root -d gpustack -c \
 
 If the version is the current head but the column is missing, follow the steps below. The bundle migration checks every object before creating it, so replaying it is safe.
 
-1. Back up the database. The container is restarting, so Postgres is only reachable during part of each cycle — retry until the dump succeeds:
+1. Back up the database. A container that is restarting in a loop means Postgres is only reachable during part of each cycle — retry until the dump succeeds; a server that stays up needs only the single `pg_dump`:
 
    ```bash
    for i in $(seq 1 120); do
@@ -138,6 +145,15 @@ If the version is the current head but the column is missing, follow the steps b
    ```
 
    For an external database configured with `--database-url`, adapt the URL; the embedded database is only reachable from inside the container.
+
+   If the container is up, you can instead stamp the version with SQL and restart it, so the startup migration runs the bundle:
+
+   ```bash
+   docker exec gpustack-server psql -h 127.0.0.1 -U root -d gpustack -c "UPDATE alembic_version SET version_num='f8c4a291bd65';"
+   docker restart gpustack-server
+   ```
+
+   Wait for the migration to finish — this time `Database migration completed` takes as long as the bundle needs — before checking the schema.
 
 3. Confirm the column exists and restart the container. The log should reach `GPUStack Server is ready.`:
 
