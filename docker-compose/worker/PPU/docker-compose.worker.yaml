@@ -12,7 +12,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - gpustack-data:/var/lib/gpustack
-      - /bmcp_lvm_fs/modescope/ms_model:/bmcp_lvm_fs/modescope/ms_model
+      - /bmcp_lvm_fs/modelscope/ms_model:/bmcp_lvm_fs/modelscope/ms_model
       - /bmcp_lvm_fs/gpustack/gpustack_model:/var/lib/gpustack/cache
       - /usr/local/PPU_SDK:/usr/local/PPU_SDK:ro
       - /var/run/cdi:/var/run/cdi
