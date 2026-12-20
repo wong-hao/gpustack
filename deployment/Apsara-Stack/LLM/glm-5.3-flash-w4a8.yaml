@@ -39,8 +39,8 @@ backend_parameters:
 - --dsa-decode-backend=flashmla_kv
 - --kv-cache-dtype=bfloat16
 - --mem-fraction-static=0.8
-- --chunked-prefill-size=32768
-- --max-running-requests=16
+- --chunked-prefill-size=16384
+- --max-running-requests=12
 - --cuda-graph-max-bs-decode=16
 - --num-continuous-decode-steps=1
 - --disable-custom-all-reduce
@@ -58,8 +58,8 @@ backend_parameters:
 - --speculative-num-draft-tokens=6
 - --speculative-num-steps=5
 - --enable-hierarchical-cache
-- --hicache-size 50
-- --hicache-storage-backend file
+- --hicache-size=50
+- --hicache-storage-backend=file
 - --enable-cache-report
 image_name: docker.io/library/asllm:2.1.0-pytorch2.11.0-ubuntu24.04-sail2.1.1-cuda13.0-sglang0.5.16-vllm0.26.0-py312
 native_anthropic_api: false
