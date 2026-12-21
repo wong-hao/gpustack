@@ -59,6 +59,7 @@ backend_parameters:
 - --speculative-num-steps=5
 - --enable-hierarchical-cache
 - --hicache-size=50
+- --hicache-storage-backend=file
 - --enable-cache-report
 image_name: docker.io/library/asllm:2.1.0-pytorch2.11.0-ubuntu24.04-sail2.1.1-cuda13.0-sglang0.5.16-vllm0.26.0-py312
 native_anthropic_api: false
@@ -67,6 +68,8 @@ env:
   SGL_ENABLE_JIT_DEEPGEMM: '1'
   PYTHONUNBUFFERED: '1'
   GPUSTACK_SERVICE_PORT_RANGE: 40000-40127
+  SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR: /bmcp_lvm_fs/ssd_offload
+  SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE: '1'
 restart_on_error: false
 distributable: false
 extended_kv_cache:
