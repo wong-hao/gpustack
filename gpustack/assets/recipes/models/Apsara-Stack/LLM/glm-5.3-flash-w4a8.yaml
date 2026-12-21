@@ -1,8 +1,8 @@
-# Exported from GPUStack v0.0.0 at 2026-12-20T02:42:39Z
+# Exported from GPUStack v0.0.0 at 2026-12-21T09:30:54Z
 name: glm-5.3-flash-w4a8
 cluster_name: 810E
 source: local_path
-local_path: bmcp_lvm_fs/modelscope/ms_model/Apsara-Stack/GLM-5.3-Flash-W4A8
+local_path: /bmcp_lvm_fs/modelscope/ms_model/Apsara-Stack/GLM-5.3-Flash-W4A8
 replicas: 4
 categories:
 - llm
@@ -62,6 +62,7 @@ backend_parameters:
 - --hicache-storage-backend=file
 - --enable-cache-report
 image_name: docker.io/library/asllm:2.1.0-pytorch2.11.0-ubuntu24.04-sail2.1.1-cuda13.0-sglang0.5.16-vllm0.26.0-py312
+run_command: ''
 native_anthropic_api: false
 env:
   SGLANG_NSA_FLASHMLA_BACKEND_DECODE_COMPUTE_FP8: '0'
@@ -70,6 +71,9 @@ env:
   GPUSTACK_SERVICE_PORT_RANGE: 40000-40127
   SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR: /bmcp_lvm_fs/ssd_offload
   SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE: '1'
+  SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE: 500GiB
+  SGLANG_HICACHE_FILE_BACKEND_MIN_FREE_SPACE: 250GiB
+  SGLANG_HICACHE_FILE_BACKEND_EVICTION_RATIO: '0.9'
 restart_on_error: false
 distributable: false
 extended_kv_cache:
