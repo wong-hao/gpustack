@@ -354,9 +354,9 @@ RUN <<EOF
     CR_URL="https://github.com/intel/compute-runtime/releases/download/${INTEL_COMPUTE_RUNTIME_VERSION}"
     LZ_URL="https://github.com/oneapi-src/level-zero/releases/download/v${INTEL_LEVEL_ZERO_VERSION}"
     mkdir -p /tmp/intel && cd /tmp/intel
-    curl --retry 3 --retry-connrefused -fsSLO "${CR_URL}/libze-intel-gpu1_${INTEL_COMPUTE_RUNTIME_VERSION}-0_amd64.deb"
-    curl --retry 3 --retry-connrefused -fsSLO "${CR_URL}/libigdgmm12_${INTEL_GMMLIB_VERSION}_amd64.deb"
-    curl --retry 3 --retry-connrefused -fsSLO "${LZ_URL}/libze1_${INTEL_LEVEL_ZERO_VERSION}+u24.04_amd64.deb"
+    curl --retry 5 --retry-all-errors --retry-connrefused -fsSLO "${CR_URL}/libze-intel-gpu1_${INTEL_COMPUTE_RUNTIME_VERSION}-0_amd64.deb"
+    curl --retry 5 --retry-all-errors --retry-connrefused -fsSLO "${CR_URL}/libigdgmm12_${INTEL_GMMLIB_VERSION}_amd64.deb"
+    curl --retry 5 --retry-all-errors --retry-connrefused -fsSLO "${LZ_URL}/libze1_${INTEL_LEVEL_ZERO_VERSION}+u24.04_amd64.deb"
     # The sums belong to the versions of the ARGs above: a bump changes both.
     cat > SHA256SUMS <<SUMS
 d9c86b2bb195baea6936c2708846cd1fceeadc39bc5e167f728858a5ca6fb86e  libze-intel-gpu1_26.40.40196.8-0_amd64.deb
