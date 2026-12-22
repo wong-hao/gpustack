@@ -342,6 +342,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG INTEL_COMPUTE_RUNTIME_VERSION=26.40.40196.8
 ARG INTEL_GMMLIB_VERSION=22.10.2
 ARG INTEL_LEVEL_ZERO_VERSION=1.35.0
+# Base URL substituting for https://github.com when fetching the
+# libraries above; point it at a GitHub release proxy when github.com
+# is slow or unreachable on the build host.
+ARG INTEL_LIBRARY_DOWNLOAD_BASE_URL=""
 RUN <<EOF
     set -eu
     mkdir -p /out/usr/lib/x86_64-linux-gnu
@@ -351,8 +355,9 @@ RUN <<EOF
     apt-get update -y
     apt-get install -y --no-install-recommends ca-certificates curl
 
-    CR_URL="https://github.com/intel/compute-runtime/releases/download/${INTEL_COMPUTE_RUNTIME_VERSION}"
-    LZ_URL="https://github.com/oneapi-src/level-zero/releases/download/v${INTEL_LEVEL_ZERO_VERSION}"
+    base_url="${INTEL_LIBRARY_DOWNLOAD_BASE_URL:-https://github.com}"
+    CR_URL="${base_url}/intel/compute-runtime/releases/download/${INTEL_COMPUTE_RUNTIME_VERSION}"
+    LZ_URL="${base_url}/oneapi-src/level-zero/releases/download/v${INTEL_LEVEL_ZERO_VERSION}"
     mkdir -p /tmp/intel && cd /tmp/intel
     curl --retry 5 --retry-all-errors --retry-connrefused -fsSLO "${CR_URL}/libze-intel-gpu1_${INTEL_COMPUTE_RUNTIME_VERSION}-0_amd64.deb"
     curl --retry 5 --retry-all-errors --retry-connrefused -fsSLO "${CR_URL}/libigdgmm12_${INTEL_GMMLIB_VERSION}_amd64.deb"

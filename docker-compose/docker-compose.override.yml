@@ -24,6 +24,9 @@ services:
         GITHUB_GIT_MIRROR: https://ghproxy.net/https://github.com/
         CMAKE_DOWNLOAD_BASE_URL: https://cmake.org/files/v3.31
         MERMAID_ASSET_URL: https://registry.npmmirror.com/mermaid/11.12.2/files/dist/mermaid.min.js
+        # The libraries the application build fetches from
+        # github.com: the same release proxy substitutes for it.
+        INTEL_LIBRARY_DOWNLOAD_BASE_URL: https://ghproxy.net/https://github.com
         PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
         UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
         # The docs stage copies no .git, so it needs an explicit commit stamp.
