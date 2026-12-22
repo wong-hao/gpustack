@@ -87,6 +87,8 @@ gpustack-runtime inspect <model instance name>
 
 An image built from a newer source tree can run against a database created by an older release, or against one that ran an earlier build of the same unreleased release: an unreleased bundle revision keeps its revision id as new steps are folded into it, so Alembic sees the database stamped at the current bundle revision while some steps of that bundle never ran, and `upgrade head` has nothing to do on startup.
 
+A server records a fingerprint of the head revision's script the first time it migrates a database, and on later starts it replays the head revision automatically when the stamped revision's script changed while the revision id stayed the same. The manual recovery below is for a database that a server predating that check already left stamped, or whose missing schema fails startup before the replay runs.
+
 The symptom is a server that logs `Database migration completed` almost instantly — well under a second, rather than the seconds a full bundle takes — followed by missing-column errors. If the server touches the missing object during startup it exits and restarts in a loop, and a reverse proxy in front of it returns `502 Bad Gateway`:
 
 ```

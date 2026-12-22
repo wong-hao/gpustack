@@ -1,7 +1,6 @@
 import asyncio
 from multiprocessing import Process
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -91,6 +90,7 @@ from gpustack.gpu_instances.controllers import (
 from gpustack.schemas.catalog_source import normalize_catalog_yaml
 from gpustack.server.catalog import read_builtin_catalog_text
 from gpustack.server.db import async_session
+from gpustack.server.migrations import run_migrations
 from gpustack.server.gateway_auth_reconciler import GatewayAuthReconciler
 from gpustack.server.video_model_categories import VideoCategoryReconciler
 from gpustack.server.lora_model_routes import (
@@ -152,8 +152,6 @@ from gpustack.server.coordinator.models import (
 )
 from gpustack.server import bus
 from gpustack.server import cache as cache_module
-from alembic import command
-from alembic.config import Config as AlembicConfig
 
 from gpustack.websocket_proxy.proxy_server import HTTPSProxyServer, StallPolicy
 from gpustack.utils.stall import stall_error_json, stall_error_sse
@@ -450,19 +448,13 @@ class Server:
             raise ImportError("The 'gpustack' package is not found.")
 
         pkg_path = spec.submodule_search_locations[0]
-        alembic_cfg = AlembicConfig()
-        alembic_cfg.set_main_option(
-            "script_location", os.path.join(pkg_path, "migrations")
-        )
 
         db_url = self._config.get_database_url()
-        # Use the pymysql driver to execute migrations to avoid compatibility issues between asynchronous drivers and Alembic.
-        if db_url.startswith("mysql://"):
-            db_url = re.sub(r'^mysql://', 'mysql+pymysql://', db_url)
-        db_url_escaped = db_url.replace("%", "%%")
-        alembic_cfg.set_main_option("sqlalchemy.url", db_url_escaped)
         try:
-            command.upgrade(alembic_cfg, "head")
+            run_migrations(
+                os.path.join(pkg_path, "migrations"),
+                db_url,
+            )
         except Exception as e:
             raise RuntimeError(f"Database migration failed: {e}") from e
         logger.info("Database migration completed.")
