@@ -664,6 +664,80 @@ async def test_worker_shares_backend_watch_with_runtime_metrics(monkeypatch):
     )
 
 
+def test_bound_vendor_metrics_keep_the_launch_engine_and_ignore_image_keys():
+    from gpustack.schemas.models import RoleSpec
+    from tests.utils.model import make_model
+
+    name = "vendor-custom"
+    instance = _managed_instance(
+        [_rank_task(2, 0)],
+        role="prefill",
+        pd_revision_id=9,
+        backend=name,
+        backend_version="99.0.0",
+        api_detected_backend_version=None,
+    )
+    model = make_model(backend=name, roles=[RoleSpec(name="prefill")])
+    aggregator, client = _source_aggregator(instance, model=model)
+    aggregator._inference_backend_manager = Mock()
+    aggregator._inference_backend_manager.get_backend_by_name.return_value = (
+        SimpleNamespace(backend_name=name, backend_family="vLLM")
+    )
+    read = Mock(
+        return_value=SimpleNamespace(
+            plan=SimpleNamespace(
+                roles={
+                    "prefill": SimpleNamespace(backend=name, backend_family="SGLang")
+                }
+            )
+        )
+    )
+    client.model_instances.get_pd_execution_config = read
+    for _ in range(2):
+        _, sources, _ = aggregator._find_active_model_endpoints(
+            2, get_builtin_metrics_config()
+        )
+        (context,) = sources.values()
+        assert context.runtime == name
+        assert context.runtime_family == "SGLang"
+    read.assert_called_once_with(id=instance.id)
+    aggregator._metrics_client.fetch_runtime_versions = Mock(return_value={})
+    versions = aggregator._fetch_source_versions(sources, {ep: True for ep in sources})
+    assert versions[instance.id] is None
+
+
+def test_bound_router_metrics_ignore_pending_switch_to_builtin_engine():
+    from gpustack.schemas.models import RoleSpec
+    from tests.utils.model import make_model
+
+    instance = _managed_instance(
+        role="router",
+        backend="sgl-router",
+        pd_revision_id=11,
+        port=40020,
+        ports=[40020, 40000],
+        named_ports={"prometheus": {"base": 40000}},
+    )
+    model = make_model(
+        backend="vLLM",
+        roles=[RoleSpec(name=name) for name in ("prefill", "decode", "router")],
+    )
+    aggregator, client = _source_aggregator(instance, worker_id=1, model=model)
+    roles = {
+        name: SimpleNamespace(backend="vendor-custom", backend_family="SGLang")
+        for name in ("prefill", "decode")
+    }
+    read = Mock(return_value=SimpleNamespace(plan=SimpleNamespace(roles=roles)))
+    client.model_instances.get_pd_execution_config = read
+    for _ in range(2):
+        _, sources, _ = aggregator._find_active_model_endpoints(
+            1, get_builtin_metrics_config()
+        )
+        (context,) = sources.values()
+        assert context.runtime_family == "SGLang"
+    read.assert_called_once_with(id=instance.id)
+
+
 def test_independent_role_metrics_follow_scoped_backend_watch():
     from gpustack.schemas.models import ModelInstanceStateEnum, RoleSpec
     from gpustack.server.bus import Event, EventType
@@ -1421,11 +1495,72 @@ def test_default_metrics_include_exact_smg_domain_and_scrape_status():
     } == {'success', 'error'}
 
 
+def test_native_sgl_router_scrapes_api_and_unifies_only_inference_intake():
+    from tests.utils.model import make_model
+
+    engine = _component_task('sglang_engine')
+    engine['component'].update(image='runner', router_version='0.1.0')
+    router = _component_task('sglang_smg', attempt=2)
+    router['component']['metrics_port'] = None
+    instance = _managed_instance(
+        [engine, router], backend='SGLang', backend_version='1.0.0'
+    )
+    aggregator, _ = _source_aggregator(
+        instance, worker_id=1, model=make_model(backend='SGLang')
+    )
+    payload = _families(
+        '# TYPE sgl_router_requests_total counter\n'
+        'sgl_router_requests_total{route="/v1/chat/completions",method="POST"} 7\n'
+        'sgl_router_requests_total{route="/generate",method="PUT"} 3\n'
+        'sgl_router_requests_total{route="/readyz",method="GET"} 30\n'
+        'sgl_router_requests_total{route="/metrics",method="GET"} 11\n'
+        'sgl_router_requests_total{route="/flush_cache",method="POST"} 2\n'
+        'sgl_router_requests_total{route="/v1/chat/completions",method="GET"} 1\n'
+        '# TYPE sgl_router_worker_requests_total counter\n'
+        'sgl_router_worker_requests_total{worker_url="http://10.0.0.1:40000",'
+        'model_id="native",mode="plain",outcome="success"} 6\n'
+        '# TYPE sgl_router_worker_inflight_requests gauge\n'
+        'sgl_router_worker_inflight_requests{worker_url="http://10.0.0.1:40000"} 4\n',
+        PROMETHEUS_CONTENT_TYPE,
+    )
+    fetch = Mock(return_value={'10.0.0.1:41000': payload})
+    aggregator._metrics_client.fetch_metrics_from_endpoints = fetch
+    aggregator.aggregate()
+
+    assert set(fetch.call_args.args[0]) == {'10.0.0.1:40000', '10.0.0.1:41000'}
+    raw, unified = aggregator._cache['raw'], aggregator._cache['unified']
+    assert len(raw['sgl_router_requests'].samples) == 6
+    dispatch = raw['sgl_router_worker_requests'].samples[0]
+    assert dispatch.labels['native_model_id'] == 'native'
+    assert dispatch.labels['model_id'] == '26'
+    assert set(unified) == {
+        'gpustack:runtime_metrics_scrape_status',
+        'gpustack:smg_router_requests',
+        'gpustack:smg_worker_requests_active',
+    }
+    requests = unified['gpustack:smg_router_requests'].samples
+    assert [(s.labels['endpoint'], s.value) for s in requests] == [
+        ('chat', 7),
+        ('generate', 3),
+    ]
+    active = unified['gpustack:smg_worker_requests_active'].samples[0]
+    assert active.value == 4
+    assert active.labels['worker'] == 'http://10.0.0.1:40000'
+    assert active.labels['component_attempt'] == '2'
+    assert active.labels['exposition_scope'] == 'router'
+    assert 'endpoint_dp_rank' not in active.labels
+    assert 'worker' not in raw['sgl_router_worker_inflight_requests'].samples[0].labels
+
+
 def test_legacy_pd_mapping_and_engine_metrics_keep_their_domain():
     payload = _families(
         '# TYPE smg_router_requests_total counter\nsmg_router_requests_total 3\n'
         '# TYPE smg_worker_selection_total counter\nsmg_worker_selection_total 4\n'
         '# TYPE smg_worker_requests_active gauge\nsmg_worker_requests_active 0\n'
+        '# TYPE sgl_router_requests_total counter\n'
+        'sgl_router_requests_total{route="/v1/chat/completions",method="POST"} 8\n'
+        '# TYPE sgl_router_worker_inflight_requests gauge\n'
+        'sgl_router_worker_inflight_requests{worker_url="http://10.0.0.1:40000"} 2\n'
         '# TYPE sglang:num_queue_reqs gauge\nsglang:num_queue_reqs 2\n',
         None,
     )

@@ -27,7 +27,7 @@ Alternatively, you can use an external database by setting the `--database-url` 
 !!! note
 
     - openGauss is PostgreSQL-compatible and OceanBase is MySQL-compatible, so they use the `postgresql://` and `mysql://` URL schemes respectively.
-    - For openGauss, set `password_encryption_type = 1` (recommended) or `0` before creating or updating the database role, as openGauss's default `sha256`-only password format (`password_encryption_type = 2`) is not supported.
+    - For openGauss, the default `sha256`-only password format (`password_encryption_type = 2`) is not supported. Before creating or updating the database role, configure `password_encryption_type = 1` (recommended) or `0` via `gs_guc reload` (for example, `gs_guc reload -D <data_dir> -c "password_encryption_type = 1"`, or `-N all -I all` for a cluster; in-session `SET` is not supported), then create the role or reset an existing role's password with `ALTER USER`.
 
 See [Using an External Database](installation.md#using-an-external-database) for configuration examples.
 
@@ -45,6 +45,7 @@ GPUStack supports a variety of General-Purpose Accelerators as inference backend
 - [x] Cambricon MLU (Experimental)
 - [x] T-Head PPU (Experimental)
 - [x] Intel GPU (Experimental)
+- [x] Denglin GPU (Experimental)
 
 Ensure all required drivers and toolkits are installed before running GPUStack.
 
@@ -318,6 +319,38 @@ ls /dev/dri/card* /dev/dri/renderD*
 #### Supported Inference Backends
 
 - [x] [vLLM](https://github.com/vllm-project/vllm) (requires a custom image; no built-in runner image yet)
+- [x] Custom
+
+### Denglin GPU
+
+#### Requirements
+
+- Denglin host driver suite, including DL-SMI (`dlsmi`) and DLML (`libdlml.so`).
+- Denglin container runtime (DLRT), registered as the OCI runtime `dlrt` in Docker or containerd.
+- **Docker**: Start the worker with `--runtime dlrt`. The GPUStack worker image declares `DENGLIN_DEVICES=all`, allowing DLRT to inject DLML and all devices for detection. Model containers receive only their authorized devices.
+- **Kubernetes**: Register the `dlrt` handler in containerd on every Denglin node. The GPUStack Operator publishes the `dlrt` RuntimeClass, and the worker DaemonSet uses it when `worker.gpuVendors` includes `denglin`. See [Denglin vendor prerequisites](https://docs.gpustack.ai/gpustack-operator/main/docs/getting-started/vendor-prerequisites/#denglin) for setup and conflict checks.
+
+The host driver and DLRT are vendor prerequisites; GPUStack does not bundle them.
+
+Run the following commands to verify the host driver and Docker runtime:
+
+```bash
+sudo dlsmi
+
+sudo docker info 2>/dev/null | grep -q "dlrt" \
+    && echo "Denglin Container Runtime OK" \
+    || (echo "Denglin Container Runtime not configured"; exit 1)
+```
+
+For Kubernetes, verify that the RuntimeClass exists:
+
+```bash
+kubectl get runtimeclass dlrt
+```
+
+#### Supported Inference Backends
+
+- [x] [vLLM](https://github.com/vllm-project/vllm) (requires a custom Denglin image; no built-in runner image yet)
 - [x] Custom
 
 ## Networking Requirements

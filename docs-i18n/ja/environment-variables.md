@@ -172,7 +172,7 @@ TLS バージョンの設定は `GPUSTACK_GATEWAY_MIRROR_INGRESS_NAME` で
 | `GPUSTACK_USAGE_DETAILS_RETENTION_MONTHS`          | `model_usage_details`（リクエスト単位の監査テーブル）の保持期間。`COALESCE(completed_at, created_at)` を基準として、この期間より古い行をリーダー専用のアーカイバーが `model_usage_details_archive` に移動します。 | `13`         | サーバー |
 | `GPUSTACK_USAGE_DETAILS_ARCHIVE_CRON`              | 使用量明細の定期アーカイブの Cron 式（UTC）。このスケジュールに関係なく、サーバー起動時にも 1 回実行します。 | `0 3 * * *`  | サーバー |
 | `GPUSTACK_USAGE_DETAILS_ARCHIVE_BATCH_SIZE`        | アーカイブ移動のバッチあたりの行数。小さくすると複製遅延に敏感な環境でトランザクションを短く保ち、大きくすると往復のオーバーヘッドを減らします。 | `1000`       | サーバー |
-| `GPUSTACK_USAGE_DETAILS_BUFFER_MAX_SIZE`           | フラッシュ間にメモリーに保持するリクエスト明細バッファーの上限。DB 停止やスキーマ差異によってフラッシュが失敗し続けても、メモリー増加を制限します。超過時は最も古い項目を破棄し、`WARNING` ログを記録します。 | `100000`     | サーバー |
+| `GPUSTACK_USAGE_DETAILS_BUFFER_MAX_SIZE`           | フラッシュ間にメモリーに保持するリクエスト明細バッファーの上限。DB 停止やスキーマ差異によってフラッシュが失敗し続けても、メモリー増加を制限します。超過時は最も古いレポートを破棄し（監査行とその使用量への寄与を一緒に破棄）、スロットルされた `WARNING` ログを記録します。 | `100000`     | サーバー |
 | `GPUSTACK_RESOURCE_USAGE_TICK_SECONDS`             | インスタンス使用量コレクターの定期処理間隔（秒）。前回以降にライフサイクルイベントがなかった長時間実行中の GPU/CPU インスタンスについて、累積稼働時間をフラッシュします。 | `300`        | サーバー |
 | `GPUSTACK_STORAGE_USAGE_TICK_SECONDS`              | 永続ボリューム（ストレージ）の使用量コレクターの定期処理間隔（秒）。 | `300`        | サーバー |
 | `GPUSTACK_METERED_USAGE_SEAL_GRACE_SECONDS`        | 時間バケット終了から確定までの猶予（秒）。`now >= bucket_end + grace` で確定し、遅延イベントや時刻のずれを吸収します。定期処理間隔より大きくしてください。確定済みバケットは変更不可です。 | `900`        | サーバー |
@@ -355,10 +355,11 @@ GPUSTACK_MODEL_SERVING_COMMAND_SCRIPT_DISABLED=1
 
 | 変数 | 説明 | デフォルト |
 | -------------------------------------------------- |--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------| --------------------------------------- |
-| `GPUSTACK_RUNTIME_DETECT`                          | 使用する検出器。選択肢：Auto、AMD、ASCEND、CAMBRICON、HYGON、ILUVATAR、INTEL、METAX、MTHREADS、NVIDIA。 | `Auto`                                  |
+| `GPUSTACK_RUNTIME_DETECT`                          | 使用する検出器。選択肢：Auto、AMD、ASCEND、CAMBRICON、DENGLIN、HYGON、ILUVATAR、INTEL、METAX、MTHREADS、NVIDIA。 | `Auto`                                  |
 | `GPUSTACK_RUNTIME_DETECT_NO_PCI_CHECK`             | 検出時の PCI チェックを省略します。WSL 環境で便利です。 | （空） |
 | `GPUSTACK_RUNTIME_DETECT_PCI_CLASS_PREFIXES`       | 検出時にチェックする PCI クラスの接頭辞。`GPUSTACK_RUNTIME_DETECT_NO_PCI_CHECK` が false の場合、デバイスの PCI クラスが指定したいずれかの接頭辞で始まるかを確認します。 | 02,03,0b,12                             |
 | `GPUSTACK_RUNTIME_DETECT_BACKEND_MAP_RESOURCE_KEY` | 検出バックエンドからリソースキーへのマッピング。例：`{"cuda": "nvidia.com/devices", "rocm": "amd.com/devices"}`。gpustack-runner のバックエンド名を対応リソースキーに対応付けます。 | 各ベンダーが定義するデフォルト値 |
+| `GPUSTACK_RUNTIME_DETECT_DENGLIN_METRICS`          | DLML を通じて Denglin GPU のオプションの温度および消費電力指標を照会します。 | `0`                                     |
 | `GPUSTACK_RUNTIME_DETECT_PHYSICAL_INDEX_PRIORITY`  | デバイス検出時に物理インデックスを優先。 | `1`                                     |
 
 #### ROCm 検出器固有の変数 { #rocm-detector-specific-variables }

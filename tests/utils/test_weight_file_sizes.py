@@ -59,6 +59,29 @@ WEIGHT_FILE_CASES = [
         70,
         id="pt-beside-safetensors-still-counts",
     ),
+    pytest.param(
+        {
+            "model.safetensors": 100,
+            "optimizer.pt": 200,
+            "rng_state.pth": 1,
+            "scaler.pt": 1,
+            "scheduler.pt": 1,
+            "training_args.bin": 1,
+        },
+        100,
+        id="training-checkpoint-counts-only-the-weights",
+    ),
+    pytest.param(
+        {
+            "pytorch_model.bin": 100,
+            "optimizer.bin": 200,
+            "rng_state_0.pth": 1,
+            "rng_state_1.pth": 1,
+            "training_args.bin": 1,
+        },
+        100,
+        id="bin-training-checkpoint-counts-only-the-weights",
+    ),
 ]
 
 
@@ -179,6 +202,19 @@ DIFFUSION_WEIGHT_FILE_CASES = [
     pytest.param(
         {
             "unet/diffusion_pytorch_model.fp16.safetensors": 50,
+            "unet/optimizer.pt": 200,
+            "unet/rng_state_0.pth": 1,
+            "unet/scaler.pt": 1,
+            "unet/scheduler.pt": 1,
+            "vae/diffusion_pytorch_model.fp16.bin": 5,
+            "vae/optimizer.bin": 10,
+        },
+        55,
+        id="variant-only-beside-training-state",
+    ),
+    pytest.param(
+        {
+            "unet/diffusion_pytorch_model.fp16.safetensors": 50,
             "unet/diffusion_pytorch_model.non_ema.fp16.safetensors": 45,
         },
         50,
@@ -241,3 +277,27 @@ def test_local_diffusion_weight_size_counts_one_copy_per_component(
             os.ftruncate(f.fileno(), size)
 
     assert calculate_diffusion_model_weight_size(str(tmp_path)) == expected
+
+
+def test_local_diffusion_weight_size_skips_escaping_component_paths(tmp_path):
+    model_dir = tmp_path / "model"
+    outside_dir = tmp_path / "outside"
+    (model_dir / "unet").mkdir(parents=True)
+    outside_dir.mkdir()
+
+    with open(model_dir / "unet" / "model.safetensors", "wb") as f:
+        os.ftruncate(f.fileno(), 1234)
+    with open(outside_dir / "model.safetensors", "wb") as f:
+        os.ftruncate(f.fileno(), 99_999)
+    os.symlink(outside_dir, model_dir / "linked_outside")
+
+    model_index = {
+        "_class_name": "StableDiffusionPipeline",
+        "unet": ["diffusers", "UNet2DConditionModel"],
+        "../outside": ["diffusers", "FakeComponent"],
+        str(outside_dir): ["diffusers", "FakeAbsComponent"],
+        "linked_outside": ["diffusers", "FakeSymlinkComponent"],
+    }
+    (model_dir / "model_index.json").write_text(json.dumps(model_index))
+
+    assert calculate_diffusion_model_weight_size(str(model_dir)) == 1234

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import logging
 import gzip
@@ -366,6 +367,31 @@ def match_model_scope_file_paths(
     return matching_paths
 
 
+_MAX_REPO_JSON_BYTES = 32 * 1024 * 1024  # 32 MiB
+
+
+def _read_stream_bounded(stream: Any, max_bytes: int) -> bytes:
+    """Read binary stream up to max_bytes, raising ValueError if larger."""
+    chunks: List[bytes] = []
+    remaining = max_bytes + 1
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    data = b"".join(chunks)
+    if len(data) > max_bytes:
+        raise ValueError(f"Content exceeds maximum allowed size of {max_bytes} bytes")
+    return data
+
+
+def _decompress_gzip_bounded(data: bytes, max_bytes: int) -> bytes:
+    """Decompress gzip payload while enforcing a maximum uncompressed byte size."""
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+        return _read_stream_bounded(gz, max_bytes)
+
+
 def read_repo_file_content(  # noqa: C901
     model: Model,
     file_path: str,
@@ -394,14 +420,18 @@ def read_repo_file_content(  # noqa: C901
             hffs = HfFileSystem(token=token)
             repo_path = f"{model.huggingface_repo_id}/{file_path}"
             with hffs.open(repo_path, "rb") as f:
-                content = f.read()
+                content = _read_stream_bounded(f, _MAX_REPO_JSON_BYTES)
                 if (
                     content
                     and content.startswith(b"\x1f\x8b")
                     and not file_path.endswith(".gz")
                 ):
                     try:
-                        content = gzip.decompress(content)
+                        content = _decompress_gzip_bounded(
+                            content, _MAX_REPO_JSON_BYTES
+                        )
+                    except ValueError:
+                        raise
                     except Exception as e:
                         logger.warning(
                             f"Failed to decompress gzip content for {file_path}: {e}"
@@ -471,6 +501,13 @@ def read_repo_file_content(  # noqa: C901
         return None
 
 
+# Files the transformers Trainer saves beside the weights to resume training.
+# https://github.com/huggingface/transformers/blob/main/src/transformers/trainer.py
+_TRAINING_STATE_FILE_PATTERN = re.compile(
+    r"training_args\.bin|optimizer\.(pt|bin)|(scheduler|scaler)\.pt|rng_state(_\d+)?\.pth"
+)
+
+
 def sum_weight_file_sizes(files: Iterable[Tuple[str, int]]) -> int:
     """
     Sum the sizes of the weight files that hold one copy of the model weights.
@@ -483,6 +520,9 @@ def sum_weight_file_sizes(files: Iterable[Tuple[str, int]]) -> int:
       are any, and is the only copy in Mistral-format repositories. Examples:
       https://huggingface.co/mistralai/Voxtral-Small-24B-2507 (duplicate),
       https://huggingface.co/mistralai/Pixtral-12B-2409 (only copy)
+    - optimizer.pt and the other files a training checkpoint keeps for resuming are
+      not weights. Engines skip them, and optimizer.pt alone is often larger than
+      the model.
 
     Args:
         files: The (file name, size) pairs of one directory.
@@ -493,6 +533,7 @@ def sum_weight_file_sizes(files: Iterable[Tuple[str, int]]) -> int:
         name: size
         for name, size in files
         if name.endswith((".safetensors", ".bin", ".pt", ".pth"))
+        and not _TRAINING_STATE_FILE_PATTERN.fullmatch(name)
     }
     has_other_safetensors = any(
         name.endswith(".safetensors") and name != "consolidated.safetensors"
@@ -533,7 +574,9 @@ def sum_diffusion_component_weight_sizes(files: Iterable[Tuple[str, int]]) -> in
       variant is requested, so the default weights count when there are any, and the
       largest variant otherwise.
     - openvino_*.bin and the files in nested directories such as onnx/ or
-      openvino/ are exports for other runtimes, and training_args.bin is not weights.
+      openvino/ are exports for other runtimes.
+    - optimizer.pt and the other training state files are not weights, see
+      sum_weight_file_sizes. They must not pass for the default weights here.
     - safetensors win over bin, see sum_weight_file_sizes.
     Example: https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0
 
@@ -547,7 +590,7 @@ def sum_diffusion_component_weight_sizes(files: Iterable[Tuple[str, int]]) -> in
         if (
             "/" in name
             or name.startswith("openvino_")
-            or name == "training_args.bin"
+            or _TRAINING_STATE_FILE_PATTERN.fullmatch(name)
             or not name.endswith((".safetensors", ".bin", ".pt", ".pth"))
         ):
             continue

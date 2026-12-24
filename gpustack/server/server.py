@@ -130,7 +130,7 @@ from gpustack.gateway.utils import (
     route_rule_ingress_names,
     cleanup_ingresses,
     cleanup_model_mapper,
-    cleanup_fallback_filters,
+    cleanup_orphaned_fallback_filters,
     cleanup_ai_proxy_config,
     cleanup_generic_proxy_router,
     cleanup_mcpbridge_registry,
@@ -386,6 +386,7 @@ class Server:
             access_log=False,
             log_level="error",
             log_config=uvicorn_log_config(),
+            backlog=envs.SERVER_UVICORN_BACKLOG,
         )
 
         setup_logging()
@@ -1262,11 +1263,10 @@ class Server:
             ),
             config=k8s_config,
         )
-        await cleanup_fallback_filters(
-            namespace=self.config.get_namespace(),
+        await cleanup_orphaned_fallback_filters(
+            resource_namespace=self.config.get_namespace(),
+            gateway_namespace=self.config.gateway_namespace,
             expected_names=expected_names,
-            cleanup_prefix=model_route_ingress_prefix,
-            reason="orphaned",
             k8s_config=k8s_config,
         )
         # NOTE: cleanup_ai_proxy_config deliberately does NOT run here.

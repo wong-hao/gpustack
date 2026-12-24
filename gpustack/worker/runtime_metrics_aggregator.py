@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from time import monotonic
 from typing import Callable, Iterator, Tuple
-from cachetools import TTLCache
+from cachetools import LRUCache, TTLCache
 from prometheus_client.core import (  # noqa: F401
     GaugeMetricFamily,
     InfoMetricFamily,
@@ -131,6 +131,32 @@ def runtime_metrics_values(cache: Optional[dict], kind: str) -> Iterator:
 _WORKER_IDENTITY_CACHE_TTL_SECONDS = 30.0
 
 
+# sgl-router counts every HTTP route at ingress, including probes and scrapes.
+_SGL_ROUTER_INFERENCE_ENDPOINTS = {
+    ("POST", "/v1/chat/completions"): "chat",
+    ("POST", "/v1/completions"): "completions",
+    ("POST", "/v1/messages"): "messages",
+    ("POST", "/v1/embeddings"): "embeddings",
+    ("POST", "/v1/classify"): "classify",
+    ("POST", "/v1/rerank"): "rerank",
+    ("PUT", "/v1/rerank"): "rerank",
+    ("POST", "/generate"): "generate",
+    ("PUT", "/generate"): "generate",
+}
+
+
+def _smg_unified_labels(family: str, labels: dict) -> Optional[dict]:
+    """Preserve raw Router labels and add the dashboard's endpoint or worker."""
+    if family == "sgl_router_requests":
+        endpoint = _SGL_ROUTER_INFERENCE_ENDPOINTS.get(
+            (labels.get("method"), labels.get("route"))
+        )
+        return {**labels, "endpoint": endpoint} if endpoint else None
+    if family == "sgl_router_worker_inflight_requests" and "worker_url" in labels:
+        return {**labels, "worker": labels["worker_url"]}
+    return labels
+
+
 class RuntimeMetricsAggregator:
     def __init__(
         self,
@@ -151,6 +177,8 @@ class RuntimeMetricsAggregator:
         self._worker_fetched_at: Optional[float] = None
 
         self._runtime_version_cache = TTLCache(maxsize=1024, ttl=300)
+        # A revision is immutable. Only keep the engine names, never its launch inputs.
+        self._pd_families = LRUCache(maxsize=1024)
 
         # Cache for metrics config (refresh every 300 seconds)
         self._metrics_config_cache = TTLCache(maxsize=1, ttl=300)
@@ -309,7 +337,10 @@ class RuntimeMetricsAggregator:
             if key in self._runtime_version_cache:
                 versions[mi.id] = self._runtime_version_cache[key]
             else:
-                versions[mi.id] = mi.backend_version
+                # Independent version keys select images, not metric schema versions.
+                versions[mi.id] = (
+                    mi.backend_version if is_built_in_backend(context.runtime) else None
+                )
                 api = f"{router_peer_url_host(context.host)}:{source.api_port}"
                 pending.setdefault(context.runtime_family, {})[api] = (mi, key)
         # Probe each runtime concurrently within one shared batch deadline.
@@ -318,7 +349,7 @@ class RuntimeMetricsAggregator:
         for items in pending.values():
             for api, (mi, key) in items.items():
                 detected_version = detected.get(api)
-                value = detected_version or mi.backend_version
+                value = detected_version or versions[mi.id]
                 if detected_version:
                     self._runtime_version_cache[key] = detected_version
                 versions[mi.id] = value
@@ -413,6 +444,31 @@ class RuntimeMetricsAggregator:
         )
         return backend_family_from_definition(backend, definition)
 
+    def _endpoint_family(self, instance, model, runtime):
+        revision = getattr(instance, "pd_revision_id", None)
+        if revision is None or instance.role == KV_CONDUCTOR_ROLE:
+            return self._runtime_family(runtime, model=model)
+        # A router's parent backend may already describe a pending deployment.
+        if instance.role != "router" and is_built_in_backend(runtime):
+            return runtime
+        if revision not in self._pd_families:
+            config = self._clientset.model_instances.get_pd_execution_config(
+                id=instance.id
+            )
+            self._pd_families[revision] = {
+                name: role.backend_family or role.backend
+                for name, role in config.plan.roles.items()
+                if name in ("encoder", "prefill", "decode")
+            }
+        engines = self._pd_families[revision]
+        if instance.role == "router":
+            names = set(engines.values())
+            if len(names) == 1:
+                runtime = names.pop()
+        else:
+            runtime = engines.get(instance.role) or runtime
+        return self._runtime_family(runtime, model=model)
+
     def _find_active_model_endpoints(
         self, worker_id: int, metrics_config: dict
     ) -> tuple[set, dict[str, _RuntimeMetricsEndpoint], dict[int, Model]]:
@@ -442,16 +498,28 @@ class RuntimeMetricsAggregator:
                 if mi.role != 'router' and mi.backend
                 else get_backend(effective)
             )
-            runtime_family = self._runtime_family(runtime, model=model)
+            sources = [
+                source
+                for source in model_instance_metrics_sources(mi)
+                if source.worker_id == worker_id
+            ]
+            if not sources:
+                continue
+            try:
+                runtime_family = self._endpoint_family(mi, model, runtime)
+            except Exception as exc:
+                self._warn_once(
+                    ("engine", mi.id),
+                    f"Cannot identify metrics engine for instance {mi.id}: {exc}",
+                )
+                continue
             if self._should_skip_endpoint(
                 effective, runtime_family, metrics_config, model_instance=mi
             ):
                 logger.trace(f"Skipping model instance {mi.id} in metrics aggregation.")
                 continue
 
-            for source in model_instance_metrics_sources(mi):
-                if source.worker_id != worker_id:
-                    continue
+            for source in sources:
                 conductor_identity = ()
                 if source.kind == 'kv_conductor':
                     if mi.worker_ip != self._worker.ip or not kv_conductor_host(
@@ -688,6 +756,10 @@ class RuntimeMetricsAggregator:
                 continue
             if not (can_unify and unified_name and cfg):
                 continue
+            if source_kind == "sglang_smg":
+                labels = _smg_unified_labels(source_family_name, labels)
+                if labels is None:
+                    continue
             if unified_name not in unified_metrics:
                 unified_metrics[unified_name] = create_prom_metric_family(
                     name=unified_name,
