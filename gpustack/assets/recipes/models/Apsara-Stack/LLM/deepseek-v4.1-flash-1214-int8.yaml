@@ -1,9 +1,9 @@
-# Exported from GPUStack v0.0.0 at 2026-12-19T03:07:26Z
-name: deepseek-v4.1-flash-1017-int8
+# Exported from GPUStack v0.0.0 at 2026-12-24T08:36:37Z
+name: deepseek-v4.1-flash-1214-int8
 cluster_name: 810E
 source: local_path
-local_path: /bmcp_lvm_fs/modelscope/ms_model/Apsara-Stack/DeepSeek-V4.1-Flash-1017-INT8
-replicas: 0
+local_path: /bmcp_lvm_fs/modelscope/ms_model/Apsara-Stack/DeepSeek-V4.1-Flash-1214-INT8
+replicas: 1
 categories:
 - llm
 placement_strategy: spread
@@ -31,12 +31,11 @@ backend: SGLang
 backend_parameters:
 - --tp-size=16
 - --context-length=1048576
-- --attention-backend=dsa
 - --dsa-prefill-backend=flashmla_sparse
 - --dsa-decode-backend=flashmla_kv
 - --mem-fraction-static=0.8
-- --chunked-prefill-size=4096
-- --max-running-requests=12
+- --chunked-prefill-size=8192
+- --max-running-requests=32
 - --cuda-graph-max-bs-decode=16
 - --num-continuous-decode-steps=1
 - --disable-custom-all-reduce
@@ -47,24 +46,49 @@ backend_parameters:
 - --reasoning-parser=auto
 - --tool-call-parser=auto
 - --enable-metrics
-- --dp-size=2
-- --enable-dp-attention
-- --ep-size 16
+- --ep-size=16
 - --enable-hierarchical-cache
-- --hicache-size=50
+- --hicache-ratio=2
 - --hicache-storage-backend=file
 - --enable-cache-report
-image_name: swr.cn-north-4.myhuaweicloud.com/runner/asllm:2.2.0-pytorch2.13.0-ubuntu24.04-sail2.2.0-cuda13.0-sglang0.5.18-vllm0.27.0-py312
+- --quantization=w8a8_int8
+- --dtype=bfloat16
+- --kv-cache-dtype=fp8_e4m3
+- --attention-backend=dsv4
+- --enable-prefill-cp
+- --cp-strategy=interleave
+- --moe-a2a-backend=none
+- --mm-feature-transport=cpu
+- --disable-prefill-cuda-graph
+- --enable-decoder-swa-bounded-replay
+- '--engram-config ''{"placement": "cpu", "replication": "per_node"}'''
+- --weight-loader-drop-cache-after-load
+- --speculative-algorithm=DSPARK
+- --speculative-dspark-block-size=5
+image_name: accr-registry.cn-wulanchabu.cr.aliyuncs.com/acc/sglang:v1.0.0-ppu2.2.1-20261218
 native_anthropic_api: false
+request_priority_mode: AUTO
 env:
-  SGLANG_NSA_FLASHMLA_BACKEND_DECODE_COMPUTE_FP8: '0'
   SGLANG_NSA_DUAL_STREAM: '0'
-  ENABLE_ACEXT_W4A8_EP: '0'
-  SGL_ENABLE_JIT_DEEPGEMM: '1'
+  SGLANG_ENABLE_JIT_DEEPGEMM: '1'
   PYTHONUNBUFFERED: '1'
   SGLANG_DSV41_ENABLE_VISION: '1'
   CUDA_ENABLE_USER_TRIGGERED_COREDUMP: '1'
   CUDA_COREDUMP_GENERATION_FLAGS: skip_nonrelocated_elf_images
+  GPUSTACK_SERVICE_PORT_RANGE: 40000-40127
+  SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR: /bmcp_lvm_fs/ssd_offload
+  SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE: 500G
+  SGLANG_HICACHE_FILE_BACKEND_MIN_FREE_SPACE: 250G
+  SGLANG_HICACHE_FILE_BACKEND_EVICTION_RATIO: '0.9'
+  SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE: '1'
+  SGLANG_OPT_DSV41_DECODE_TP_SP: '1'
+  SGLANG_DSV4_FP4_EXPERTS: '0'
+  SGLANG_OPT_USE_MULTI_STREAM_OVERLAP: '1'
+  SGLANG_OPT_DSV41_INT8_PREFILL_INDEXER: '1'
+  SGLANG_OPT_FLASHMLA_SPARSE_PREFILL: '1'
+  SGLANG_OPT_FP8_WO_A_GEMM: '0'
+  SGLANG_OPT_USE_JIT_INDEXER_METADATA: '0'
+  SGLANG_OPT_FUSE_WQA_WKV: '0'
 restart_on_error: false
 distributable: false
 extended_kv_cache:
