@@ -205,7 +205,21 @@ sudo docker run -d --name gpustack \
 
 GPUStack 支持 CAS（Central Authentication Service）协议 2.0 和 3.0。登录流程将浏览器重定向到 `<cas-server-url>/login?service=<gpustack-callback>`；成功后，GPUStack 通过标准 `/serviceValidate` 端点交换返回的服务票据，并根据 XML 响应创建用户。向 CAS 服务器注册的回调 URL 应指向 `<server-url>/auth/cas/callback`。
 
-无论 CAS 响应是否包含 `cas:` XML 命名空间，都能解析，因此大多数现有服务器无需额外调整。CAS 单点注销接入 `/auth/logout`；当当前会话来源于 CAS 时，会将浏览器发送到 `<cas-server-url>/logout?service=<server-external-url>`。
+无论 CAS 响应是否包含 `cas:` XML 命名空间，都能解析，因此大多数现有服务器无需额外调整。
+
+### CAS 响应格式与属性名 { #cas-response-format-and-attribute-names }
+
+GPUStack 使用 `serviceValidate` 的 XML 形式验证票据：请求不带 `format` 参数，因此响应采用 CAS 协议定义的 XML `serviceResponse`。`format=JSON` 是 Apereo CAS 的可选扩展而非规范的一部分；默认请求 JSON 时，不支持该扩展的 CAS 服务器会直接失败。XML 是每个合规 CAS 服务器都会返回的格式。
+
+属性名以及某个 service 能收到哪些属性，由 CAS 服务器的属性放行策略决定，而不是由协议决定。因此注册为不同 `service` URL 的两个应用会收到不同的属性集合，另一个系统对同一 CAS 服务器使用的属性名（例如 `deptName`）未必出现在 GPUStack 收到的属性中。`--cas-*` 系列属性参数必须填 CAS 服务器实际返回给 GPUStack 的属性名，部门属性没有内置默认值。当配置的属性缺失时，服务端会打印一条警告并列出响应中实际带回的属性名（例如 `organizationName`），可据此类推正确名称。
+
+### 从 CAS 同步组织 { #organization-sync-from-cas }
+
+设置 `--cas-organization-attribute` 后，每次 CAS 登录都会把该属性的值（通常是部门名）映射为组织：先按 `display_name` 匹配组织，再按由它派生的标识匹配；都不匹配时以 `source=CAS` 自动创建组织，并将用户加入为 `member`。断言值具有权威性：部门变更后会移除之前由 CAS 创建的组织成员关系，但不会改动管理员手工设置的成员关系和其他身份提供商创建的成员关系，也不会让同步摘掉某个组织最后一个 `owner`。
+
+`Organization.name` 是 ASCII 标识：它作为 `gpustack-${name}` Kubernetes 命名空间的一部分用于 GPU 实例资源，也作为模型名中的 `<owner-name>/<route>` 前缀，因此必须满足 `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`，中文部门名无法直接作为标识。纯 ASCII 标签会转为 kebab-case；不含 ASCII 字母或数字的标签（如中文部门名）会得到稳定且确定性的 `cas-<digest>` 标识，原始部门名保留为组织的 `display_name`。
+
+CAS 单点注销接入 `/auth/logout`；当当前会话来源于 CAS 时，会将浏览器发送到 `<cas-server-url>/logout?service=<server-external-url>`。
 
 以下 CLI 参数可用于 CAS 配置：
 
@@ -217,6 +231,7 @@ GPUStack 支持 CAS（Central Authentication Service）协议 2.0 和 3.0。登�
 | `--cas-username-attribute`（可选） | 用作 GPUStack 用户名的 CAS XML 属性名。未设置时默认使用 CAS 的 `cas:user` 元素。 |
 | `--cas-full-name-attribute`（可选） | 用作用户全名的 CAS XML 属性名，例如 `displayName`。回退时，如果存在 `displayName` 属性则使用它，否则使用用户名。 |
 | `--cas-avatar-attribute`（可选） | 用作用户头像 URL 的 CAS XML 属性名。 |
+| `--cas-organization-attribute`（可选） | 携带用户组织（如部门名）的 CAS XML 属性名，例如 `organizationName`。设置后每次 CAS 登录都会按该名称匹配或创建组织，并将用户加入其中。留空则不修改成员关系。 |
 | `--external-auth-provider-name`（可选） | 登录页 SSO 按钮上显示的身份提供商名称，例如 `Campus SSO`。未设置时默认为 `CAS`。 |
 | `--external-auth-default-inactive`（可选） | 阻止新 SSO 用户默认激活。 |
 
@@ -230,6 +245,7 @@ GPUSTACK_CAS_VALIDATE_ENDPOINT="/p3/serviceValidate"
 GPUSTACK_CAS_USERNAME_ATTRIBUTE="uid"
 GPUSTACK_CAS_FULL_NAME_ATTRIBUTE="displayName"
 GPUSTACK_CAS_AVATAR_ATTRIBUTE=""
+GPUSTACK_CAS_ORGANIZATION_ATTRIBUTE="organizationName"
 GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME="Campus SSO"
 GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE="true"
 ```

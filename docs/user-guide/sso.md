@@ -201,7 +201,21 @@ sudo docker run -d --name gpustack \
 
 GPUStack supports CAS (Central Authentication Service) protocol versions 2.0 and 3.0. The login flow redirects the browser to `<cas-server-url>/login?service=<gpustack-callback>`; on success, GPUStack exchanges the returned service ticket via the standard `/serviceValidate` endpoint and provisions the user from the XML response. The callback URL registered with the CAS server should point to `<server-url>/auth/cas/callback`.
 
-CAS responses are parsed with or without the `cas:` XML namespace, so most servers in the wild work without extra tuning. CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS. Set `--cas-logout-service-url` when the CAS service registry authorizes only URLs with a path component; the value must match what is registered on the CAS server.
+CAS responses are parsed with or without the `cas:` XML namespace, so most servers in the wild work without extra tuning.
+
+### CAS Response Format and Attribute Names { #cas-response-format-and-attribute-names }
+
+GPUStack validates tickets against the XML form of `serviceValidate`: it sends no `format` parameter, so the response is the XML `serviceResponse` defined by the CAS protocol. `format=JSON` is an optional Apereo CAS extension rather than part of the specification, and a CAS server without it would fail if GPUStack requested JSON by default; XML is the format every compliant CAS server returns.
+
+Attribute names, and which attributes a service receives, are decided by the CAS server's attribute release policy rather than by the protocol. Two applications registered as different `service` URLs therefore receive different attribute sets, and an attribute name used by another system against the same CAS server (for example `deptName`) may be absent from what GPUStack is given. The `--cas-*` attribute flags must name attributes the CAS server actually returns to GPUStack — there is no built-in department attribute default. When a configured attribute is missing, the server logs a warning that lists the attribute names the response did carry (for example `organizationName`), so the correct name can be read from there.
+
+### Organization Sync from CAS { #organization-sync-from-cas }
+
+When `--cas-organization-attribute` is set, every CAS login maps that attribute's value (typically a department name) to an Organization. The Organization is matched by `display_name` first and by the identifier derived from it second; when neither matches, one is created with `source=CAS` and the user is added as a `member`. The asserted value is authoritative: CAS-created memberships for a previous value are removed when it changes, while administrator-managed memberships and memberships from another identity provider are left untouched, and an Organization is never stripped of its last `owner` by the sync.
+
+`Organization.name` is an ASCII identifier: it is used as the `${name}` part of the `gpustack-${name}` Kubernetes namespace for GPU-instance resources and as the `<owner-name>/<route>` prefix in model names, so it must match `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`. A Chinese department name therefore cannot be the identifier itself. ASCII labels are turned into kebab-case; labels without ASCII letters or digits (such as Chinese department names) receive a stable, deterministic `cas-<digest>` identifier, while the raw department name is kept as the Organization's `display_name`.
+
+CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS. Set `--cas-logout-service-url` when the CAS service registry authorizes only URLs with a path component; the value must match what is registered on the CAS server.
 
 When CAS is the active provider, a browser without a valid GPUStack session is sent to the CAS login before the console loads: the console entry at `/` hands it over, and `/cas` is a stable alias for the same redirect that link builders and reverse-proxy policies can use. `/#/login` stays reachable for the local account form, which is also where the SSO button is shown. A browser holding a valid session loads the console directly.
 
@@ -216,6 +230,7 @@ The following CLI flags are available for CAS configuration:
 | `--cas-username-attribute` (Optional)         | CAS XML attribute name to use as the GPUStack username. Defaults to the CAS `cas:user` element when unset.                                                                                 |
 | `--cas-full-name-attribute` (Optional)        | CAS XML attribute name to use as the user's full name, e.g., `displayName`. Falls back to a `displayName` attribute if present, otherwise the username.                                    |
 | `--cas-avatar-attribute` (Optional)           | CAS XML attribute name to use as the user's avatar URL.                                                                                                                                    |
+| `--cas-organization-attribute` (Optional)     | CAS XML attribute name carrying the user's organization, e.g., `organizationName`. When set, each CAS login matches or creates an Organization with that name and places the user in it. Leave unset to leave memberships untouched. |
 | `--external-auth-provider-name` (Optional)    | Name of the identity provider shown on the login page's SSO button, e.g., `Campus SSO`. Defaults to `CAS` when unset.                                                                       |
 | `--external-auth-default-inactive` (Optional) | Prevents new SSO users from being activated by default.                                                                                                                                    |
 
@@ -230,6 +245,7 @@ GPUSTACK_CAS_VALIDATE_ENDPOINT="/p3/serviceValidate"
 GPUSTACK_CAS_USERNAME_ATTRIBUTE="uid"
 GPUSTACK_CAS_FULL_NAME_ATTRIBUTE="displayName"
 GPUSTACK_CAS_AVATAR_ATTRIBUTE=""
+GPUSTACK_CAS_ORGANIZATION_ATTRIBUTE="organizationName"
 GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME="Campus SSO"
 GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE="true"
 ```
