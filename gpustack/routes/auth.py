@@ -1101,8 +1101,9 @@ async def _sync_cas_organization_if_enabled(
     if not isinstance(value, str) or not value.strip():
         logger.warning(
             "CAS organization attribute '%s' is missing or empty; "
-            "skipping organization sync.",
+            "skipping organization sync. CAS returned attributes: %s",
             attribute,
+            sorted(user_data.keys()),
         )
         return
     await sync_user_organization_membership(

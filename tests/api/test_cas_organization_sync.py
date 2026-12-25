@@ -482,6 +482,7 @@ async def test_login_with_missing_attribute_value_skips_sync(monkeypatch, caplog
     session.commit.assert_not_awaited()
     invalidated.assert_not_awaited()
     assert "deptName" in caplog.text
+    assert "displayName" in caplog.text
 
 
 # ---- CAS callback wiring ----------------------------------------------------
