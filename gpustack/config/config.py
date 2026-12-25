@@ -380,6 +380,13 @@ class Config(WorkerConfig, BaseSettings):
     cas_username_attribute: Optional[str] = None
     cas_full_name_attribute: Optional[str] = None
     cas_avatar_attribute: Optional[str] = None
+    # CAS XML attribute carrying the user's organization (a campus
+    # department name, e.g. ``deptName``). When set, every successful CAS
+    # login matches that name to an Organization — creating the
+    # Organization when no match exists — and reconciles the user's
+    # membership so the asserted department is the only one they hold
+    # from CAS. Unset leaves memberships untouched.
+    cas_organization_attribute: Optional[str] = None
     server_external_url: Optional[str] = None
     # Allowlist for the X-Forwarded-Host header behind a reverse proxy. When
     # unset, derived from server_external_url. If both are unset, it defaults to

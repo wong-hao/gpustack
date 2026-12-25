@@ -1,4 +1,6 @@
+import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 from typing import List, NamedTuple, Optional, Tuple, Union, Set
@@ -58,12 +60,14 @@ from gpustack.schemas.model_routes import (
 )
 from gpustack.schemas.principals import (
     OrgRole,
+    PLATFORM_PRINCIPAL_NAME,
     Principal,
     PrincipalMembership,
     PrincipalType,
     get_platform_principal_id,
     platform_principal_id,
 )
+from gpustack.schemas.organizations import RESERVED_ORG_DISPLAY_NAMES
 from gpustack.schemas.users import AuthProviderEnum, User
 from gpustack.schemas.clusters import Cluster
 from gpustack.schemas.workers import Worker, WorkerStateEnum
@@ -524,6 +528,238 @@ async def sync_user_group_memberships(
         row.deleted_at = now
         row.updated_at = now
         session.add(row)
+
+
+_ORG_NAME_MAX_LENGTH = 48
+
+
+def _organization_name_from_label(label: str) -> str:
+    """Derive a URL-safe ORG ``name`` from an IdP-supplied organization
+    label.
+
+    Labels carrying ASCII letters and digits become kebab-case. Labels
+    with none — Chinese department names among them — hash to a stable
+    ``cas-<digest>`` identifier so repeated sign-ins resolve to the same
+    Organization even though the raw label cannot serve as ``ORG.name``.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower())
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")[:_ORG_NAME_MAX_LENGTH]
+    slug = slug.rstrip("-")
+    if slug and slug[0].isalpha():
+        return slug
+    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:12]
+    return f"cas-{digest}"
+
+
+async def _insert_organization_or_refetch(
+    session: AsyncSession,
+    name: str,
+    display_name: str,
+    provider: AuthProviderEnum,
+    now: datetime,
+) -> Optional[Principal]:
+    """Insert a new ORG-principal, or re-fetch if a concurrent
+    transaction beat us to it.
+
+    SAVEPOINT-wraps the insert so an IntegrityError from the ORG name
+    index doesn't roll back the caller's transaction. The re-read
+    accepts a row with a matching name or display name regardless of
+    its source, so an Organization an administrator created by hand is
+    matched rather than duplicated.
+    """
+    org = Principal(
+        kind=PrincipalType.ORG,
+        name=name,
+        display_name=display_name,
+        source=provider,
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(org)
+            await session.flush([org])
+        return org
+    except IntegrityError:
+        existing = (
+            await session.exec(
+                select(Principal).where(
+                    Principal.kind == PrincipalType.ORG,
+                    Principal.deleted_at.is_(None),
+                    or_(
+                        Principal.name == name,
+                        Principal.display_name == display_name,
+                    ),
+                )
+            )
+        ).first()
+        if existing is None:
+            raise
+        return existing
+
+
+async def _resolve_organization_for_label(
+    session: AsyncSession,
+    display_name: str,
+    provider: AuthProviderEnum,
+    now: datetime,
+) -> Optional[Principal]:
+    """Match an IdP organization label to an existing Organization or
+    create one.
+
+    Matches on ``display_name`` first and the derived ``name`` second,
+    excluding the built-in platform Organization so an assertion can
+    never place users inside it. When several rows match, a row this
+    provider already owns wins over a hand-created one, and the oldest
+    row breaks a remaining tie.
+    """
+    name = _organization_name_from_label(display_name)
+    matches = list(
+        (
+            await session.exec(
+                select(Principal).where(
+                    Principal.kind == PrincipalType.ORG,
+                    Principal.deleted_at.is_(None),
+                    Principal.name != PLATFORM_PRINCIPAL_NAME,
+                    or_(
+                        Principal.display_name == display_name,
+                        Principal.name == name,
+                    ),
+                )
+            )
+        ).all()
+    )
+    if matches:
+        matches.sort(
+            key=lambda p: (
+                p.display_name != display_name,
+                p.source != provider,
+                p.id or 0,
+            )
+        )
+        if len(matches) > 1:
+            logger.warning(
+                "Organization label '%s' matched %d organizations; using id=%s.",
+                display_name,
+                len(matches),
+                matches[0].id,
+            )
+        return matches[0]
+    return await _insert_organization_or_refetch(
+        session, name, display_name, provider, now
+    )
+
+
+async def sync_user_organization_membership(
+    session: AsyncSession,
+    user_principal_id: int,
+    provider: AuthProviderEnum,
+    organization_name: str,
+) -> Optional[Principal]:
+    """Place a user in the Organization an external identity source
+    asserts for them, creating the Organization when it does not exist.
+
+    Called from the CAS callback on every sign-in with the department the
+    campus directory carries. The asserted department is authoritative:
+    the user's provider-sourced ORG memberships are reconciled so it is
+    the only one they hold from this provider. Admin-managed
+    (``source=Local``) memberships and memberships from another provider
+    are never touched, and an OWNER row is left in place rather than
+    leaving an Organization without an owner.
+
+    Reserved display names and the platform Organization are skipped with
+    a warning. Caller commits.
+    """
+    if provider == AuthProviderEnum.Local:
+        raise InternalServerErrorException(
+            message="sync_user_organization_membership is not for Local provider"
+        )
+
+    display_name = organization_name.strip()
+    if not display_name:
+        return None
+    if display_name.lower() in RESERVED_ORG_DISPLAY_NAMES:
+        logger.warning(
+            "Skipping organization sync for reserved display name '%s'.",
+            display_name,
+        )
+        return None
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    org = await _resolve_organization_for_label(session, display_name, provider, now)
+    if org is None:
+        return None
+
+    owned_rows = list(
+        (
+            await session.exec(
+                select(PrincipalMembership)
+                .join(
+                    Principal,
+                    Principal.id == PrincipalMembership.parent_principal_id,
+                )
+                .where(
+                    PrincipalMembership.member_principal_id == user_principal_id,
+                    PrincipalMembership.source == provider,
+                    Principal.kind == PrincipalType.ORG,
+                )
+            )
+        ).all()
+    )
+    owned_by_org = {m.parent_principal_id: m for m in owned_rows}
+
+    existing = owned_by_org.get(org.id)
+    if existing is not None and existing.deleted_at is None:
+        if existing.role is None:
+            existing.role = OrgRole.MEMBER
+            existing.updated_at = now
+            session.add(existing)
+    else:
+        active = (
+            await session.exec(
+                select(PrincipalMembership).where(
+                    PrincipalMembership.parent_principal_id == org.id,
+                    PrincipalMembership.member_principal_id == user_principal_id,
+                    PrincipalMembership.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        if active is None:
+            if existing is not None:
+                existing.deleted_at = None
+                existing.updated_at = now
+                if existing.role is None:
+                    existing.role = OrgRole.MEMBER
+                session.add(existing)
+            else:
+                session.add(
+                    PrincipalMembership(
+                        parent_principal_id=org.id,
+                        member_principal_id=user_principal_id,
+                        role=OrgRole.MEMBER,
+                        source=provider,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+
+    for parent_id, row in owned_by_org.items():
+        if parent_id == org.id or row.deleted_at is not None:
+            continue
+        if row.role == OrgRole.OWNER:
+            logger.warning(
+                "Leaving %s OWNER membership in organization %d in place "
+                "during %s sync; demote the owner by hand first.",
+                provider.value,
+                parent_id,
+                provider.value,
+            )
+            continue
+        row.deleted_at = now
+        row.updated_at = now
+        session.add(row)
+
+    return org
 
 
 class APIKeyService:

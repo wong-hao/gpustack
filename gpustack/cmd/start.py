@@ -679,6 +679,16 @@ def start_cmd_options(parser_server: argparse.ArgumentParser):
         help="CAS XML attribute name to use as the user's avatar URL.",
         default=get_gpustack_env("CAS_AVATAR_ATTRIBUTE"),
     )
+    server_group.add_argument(
+        "--cas-organization-attribute",
+        type=str,
+        help=(
+            "CAS XML attribute name carrying the user's organization "
+            "(e.g. 'deptName'). When set, each CAS login creates or "
+            "matches that organization and places the user in it."
+        ),
+        default=get_gpustack_env("CAS_ORGANIZATION_ATTRIBUTE"),
+    )
 
     # External Authentication settings
     server_group.add_argument(
@@ -1237,6 +1247,7 @@ def set_server_options(args, config_data: dict):
         "cas_username_attribute",
         "cas_full_name_attribute",
         "cas_avatar_attribute",
+        "cas_organization_attribute",
         "server_external_url",
         "gateway_concurrency",
         "gateway_plugin_server_url",

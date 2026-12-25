@@ -40,6 +40,7 @@ from gpustack.server.passwords import change_password, is_password_change_requir
 from gpustack.server.services import (
     delete_accessible_model_cache,
     sync_user_group_memberships,
+    sync_user_organization_membership,
 )
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from fastapi.responses import RedirectResponse
@@ -1081,6 +1082,38 @@ async def _sync_saml_groups_if_enabled(
     await delete_accessible_model_cache(user.id)
 
 
+async def _sync_cas_organization_if_enabled(
+    session, user, user_data: Dict, config: Config
+) -> None:
+    """Reconcile the user's Organization membership with the department
+    the CAS assertion carries. Runs only when ``cas_organization_attribute``
+    names the attribute holding that department, so an unconfigured
+    deployment leaves memberships untouched."""
+    attribute = getattr(config, "cas_organization_attribute", None)
+    if not isinstance(attribute, str) or not attribute.strip():
+        return
+    attribute = attribute.strip()
+    raw = user_data.get(attribute)
+    if isinstance(raw, list):
+        value = next((v for v in raw if isinstance(v, str) and v.strip()), None)
+    else:
+        value = raw
+    if not isinstance(value, str) or not value.strip():
+        logger.warning(
+            "CAS organization attribute '%s' is missing or empty; "
+            "skipping organization sync.",
+            attribute,
+        )
+        return
+    await sync_user_organization_membership(
+        session, user.id, AuthProviderEnum.CAS, value
+    )
+    await session.commit()
+    # Membership changes alter which models the user can reach; the cached
+    # accessible-model set no longer holds.
+    await delete_accessible_model_cache(user.id)
+
+
 def _coerce_group_claim(raw) -> List[str]:
     """Normalise an OIDC claim / SAML attribute into a list[str].
 
@@ -1541,6 +1574,7 @@ async def cas_callback(request: Request, session: SessionDep):
     )
 
     await authorize_login(request, session, user)
+    await _sync_cas_organization_if_enabled(session, user, user_data, config)
     jwt_manager: JWTManager = request.app.state.jwt_manager
     access_token = jwt_manager.create_jwt_token(username=username)
     response = RedirectResponse(url="/")

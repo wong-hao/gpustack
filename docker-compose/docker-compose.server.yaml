@@ -16,6 +16,8 @@ services:
       - GPUSTACK_CAS_LOGOUT_SERVICE_URL=https://aicluster.cdut.edu.cn/
       - GPUSTACK_CAS_VALIDATE_ENDPOINT=/p3/serviceValidate
       - GPUSTACK_CAS_FULL_NAME_ATTRIBUTE=name
+      # 按 CAS 中的部门属性自动匹配/创建组织，并将登录用户加入该组织
+      - GPUSTACK_CAS_ORGANIZATION_ATTRIBUTE=deptName
       - GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME=统一身份认证（CAS）
       # 可选：新账号先停用，由管理员启用
       # - GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE=true
