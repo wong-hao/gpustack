@@ -33,6 +33,11 @@ services:
         # Pass GIT_COMMIT=$(git rev-parse HEAD) to stamp the real commit; the
         # fallback keeps a plain `up --build` working.
         GIT_COMMIT: ${GIT_COMMIT:-local}
+        # Serve a locally built console (wong-hao/gpustack-ui) instead of the
+        # release tarball. Requires gpustack/ui/ in the build context: prepare
+        # it from the fork's `dist/` before building, or the wheel ships
+        # without a UI and the server fails to start.
+        UI_DOWNLOAD: "false"
         # Route the remaining GitHub/PyPI downloads through a proxy when one
         # is available; BuildKit applies these to every build step.
         # HTTP_PROXY: http://<proxy>:<port>
