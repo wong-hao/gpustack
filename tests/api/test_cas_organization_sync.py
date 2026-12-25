@@ -23,6 +23,7 @@ from gpustack.schemas.principals import (
 )
 from gpustack.schemas.users import AuthProviderEnum
 from gpustack.server.services import (
+    _organization_name_from_code,
     _organization_name_from_label,
     sync_user_organization_membership,
 )
@@ -48,6 +49,19 @@ def test_organization_name_chinese_label_is_stable_and_valid():
     assert first == second
     assert first.startswith("cas-")
     assert re.match(r"^[a-z][a-z0-9-]*[a-z0-9]$", first)
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ("12700", "org-12700"),
+        ("  A-12 ", "org-a-12"),
+        ("学院", None),
+        ("", None),
+    ],
+)
+def test_organization_name_from_code(code, expected):
+    assert _organization_name_from_code(code) == expected
 
 
 def test_organization_name_distinguishes_departments():
@@ -380,12 +394,47 @@ async def test_sync_race_recovers_when_concurrent_insert_wins():
     assert memberships[0].parent_principal_id == 7
 
 
+@pytest.mark.asyncio
+async def test_sync_uses_organization_code_for_identifier():
+    session = _session([[], [], []])
+    await sync_user_organization_membership(
+        session,
+        user_principal_id=100,
+        provider=AuthProviderEnum.CAS,
+        organization_name="网络与信息化处",
+        organization_code="12700",
+    )
+    created = _added(session, Principal)
+    assert len(created) == 1
+    assert created[0].name == "org-12700"
+    assert created[0].display_name == "网络与信息化处"
+
+
+@pytest.mark.asyncio
+async def test_sync_rename_resolves_through_code_and_updates_display_name():
+    org = _org(5, "org-12700", "旧部门名", source=AuthProviderEnum.CAS)
+    row = _membership(5, 100)
+    session = _session([[org], [row]])
+    result = await sync_user_organization_membership(
+        session,
+        user_principal_id=100,
+        provider=AuthProviderEnum.CAS,
+        organization_name="新部门名",
+        organization_code="12700",
+    )
+    assert result is org
+    assert org.display_name == "新部门名"
+    assert org in [c.args[0] for c in session.add.call_args_list]
+    assert _new_memberships(session) == []
+
+
 # ---- login-time wrapper -----------------------------------------------------
 
 
-def _sync_config(attribute):
+def _sync_config(attribute, code_attribute=None):
     config = MagicMock()
     config.cas_organization_attribute = attribute
+    config.cas_organization_code_attribute = code_attribute
     return config
 
 
@@ -413,7 +462,9 @@ async def test_login_organization_sync_invalidates_access_cache_after_commit(
         _sync_config("deptName"),
     )
 
-    synced.assert_awaited_once_with(session, 7, AuthProviderEnum.CAS, "计算机学院")
+    synced.assert_awaited_once_with(
+        session, 7, AuthProviderEnum.CAS, "计算机学院", None
+    )
     invalidated.assert_awaited_once_with(7)
 
 
@@ -436,7 +487,29 @@ async def test_login_organization_sync_uses_first_non_empty_list_value(
         _sync_config("deptName"),
     )
 
-    synced.assert_awaited_once_with(session, 7, AuthProviderEnum.CAS, "网络中心")
+    synced.assert_awaited_once_with(session, 7, AuthProviderEnum.CAS, "网络中心", None)
+
+
+@pytest.mark.asyncio
+async def test_login_organization_sync_passes_code_attribute(monkeypatch):
+    user = MagicMock()
+    user.id = 7
+    session = MagicMock()
+    session.commit = AsyncMock()
+    synced = AsyncMock()
+    monkeypatch.setattr(auth_route, "sync_user_organization_membership", synced)
+    monkeypatch.setattr(auth_route, "delete_accessible_model_cache", AsyncMock())
+
+    await auth_route._sync_cas_organization_if_enabled(
+        session,
+        user,
+        {"organizationName": "网络与信息化处", "organizationCode": "12700"},
+        _sync_config("organizationName", "organizationCode"),
+    )
+
+    synced.assert_awaited_once_with(
+        session, 7, AuthProviderEnum.CAS, "网络与信息化处", "12700"
+    )
 
 
 @pytest.mark.asyncio

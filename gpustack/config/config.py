@@ -387,6 +387,12 @@ class Config(WorkerConfig, BaseSettings):
     # membership so the asserted department is the only one they hold
     # from CAS. Unset leaves memberships untouched.
     cas_organization_attribute: Optional[str] = None
+    # Optional CAS XML attribute carrying a stable organization code (a
+    # campus directory id such as ``12700``). When set, the Organization
+    # identifier derives from this code (``org-<code>``), so a department
+    # rename resolves to the same Organization and only updates its
+    # display name.
+    cas_organization_code_attribute: Optional[str] = None
     server_external_url: Optional[str] = None
     # Allowlist for the X-Forwarded-Host header behind a reverse proxy. When
     # unset, derived from server_external_url. If both are unset, it defaults to

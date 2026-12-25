@@ -215,9 +215,9 @@ GPUStack 使用 `serviceValidate` 的 XML 形式验证票据：请求不带 `for
 
 ### 从 CAS 同步组织 { #organization-sync-from-cas }
 
-设置 `--cas-organization-attribute` 后，每次 CAS 登录都会把该属性的值（通常是部门名）映射为组织：先按 `display_name` 匹配组织，再按由它派生的标识匹配；都不匹配时以 `source=CAS` 自动创建组织，并将用户加入为 `member`。断言值具有权威性：部门变更后会移除之前由 CAS 创建的组织成员关系，但不会改动管理员手工设置的成员关系和其他身份提供商创建的成员关系，也不会让同步摘掉某个组织最后一个 `owner`。
+设置 `--cas-organization-attribute` 后，每次 CAS 登录都会把该属性的值（通常是部门名）映射为组织：先按组织标识匹配，再按 `display_name` 匹配；都不匹配时以 `source=CAS` 自动创建组织，并将用户加入为 `member`。若同时设置了 `--cas-organization-code-attribute`，组织标识会由稳定的部门代码派生（`org-<code>`）而不是部门名，因此部门改名仍解析到同一组织，只会更新其 `display_name`。断言值具有权威性：部门变更后会移除之前由 CAS 创建的组织成员关系，但不会改动管理员手工设置的成员关系和其他身份提供商创建的成员关系，也不会让同步摘掉某个组织最后一个 `owner`。
 
-`Organization.name` 是 ASCII 标识：它作为 `gpustack-${name}` Kubernetes 命名空间的一部分用于 GPU 实例资源，也作为模型名中的 `<owner-name>/<route>` 前缀，因此必须满足 `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`，中文部门名无法直接作为标识。纯 ASCII 标签会转为 kebab-case；不含 ASCII 字母或数字的标签（如中文部门名）会得到稳定且确定性的 `cas-<digest>` 标识，原始部门名保留为组织的 `display_name`。
+`Organization.name` 是 ASCII 标识：它作为 `gpustack-${name}` Kubernetes 命名空间的一部分用于 GPU 实例资源，也作为模型名中的 `<owner-name>/<route>` 前缀，因此必须满足 `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`，中文部门名无法直接作为标识。配置了代码属性时，标识为 `org-<code>`（例如 `12700` 变为 `org-12700`）；未配置时，纯 ASCII 标签转为 kebab-case，不含 ASCII 字母或数字的标签（如中文部门名）得到确定性的 `cas-<digest>` 标识。原始部门名始终保留为组织的 `display_name`。
 
 CAS 单点注销接入 `/auth/logout`；当当前会话来源于 CAS 时，会将浏览器发送到 `<cas-server-url>/logout?service=<server-external-url>`。
 
@@ -232,6 +232,7 @@ CAS 单点注销接入 `/auth/logout`；当当前会话来源于 CAS 时，会�
 | `--cas-full-name-attribute`（可选） | 用作用户全名的 CAS XML 属性名，例如 `displayName`。回退时，如果存在 `displayName` 属性则使用它，否则使用用户名。 |
 | `--cas-avatar-attribute`（可选） | 用作用户头像 URL 的 CAS XML 属性名。 |
 | `--cas-organization-attribute`（可选） | 携带用户组织（如部门名）的 CAS XML 属性名，例如 `organizationName`。设置后每次 CAS 登录都会按该名称匹配或创建组织，并将用户加入其中。留空则不修改成员关系。 |
+| `--cas-organization-code-attribute`（可选） | 携带稳定组织代码（如 `organizationCode`）的 CAS XML 属性名。设置后组织标识由该代码派生（`org-<code>`），部门改名仍解析到同一组织。 |
 | `--external-auth-provider-name`（可选） | 登录页 SSO 按钮上显示的身份提供商名称，例如 `Campus SSO`。未设置时默认为 `CAS`。 |
 | `--external-auth-default-inactive`（可选） | 阻止新 SSO 用户默认激活。 |
 
@@ -246,6 +247,7 @@ GPUSTACK_CAS_USERNAME_ATTRIBUTE="uid"
 GPUSTACK_CAS_FULL_NAME_ATTRIBUTE="displayName"
 GPUSTACK_CAS_AVATAR_ATTRIBUTE=""
 GPUSTACK_CAS_ORGANIZATION_ATTRIBUTE="organizationName"
+GPUSTACK_CAS_ORGANIZATION_CODE_ATTRIBUTE="organizationCode"
 GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME="Campus SSO"
 GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE="true"
 ```

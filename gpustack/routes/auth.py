@@ -1082,23 +1082,33 @@ async def _sync_saml_groups_if_enabled(
     await delete_accessible_model_cache(user.id)
 
 
+def _first_cas_attribute_value(user_data: Dict, attribute: str) -> Optional[str]:
+    """Return the first non-empty string carried for ``attribute``;
+    multi-valued CAS attributes arrive as a list."""
+    raw = user_data.get(attribute)
+    if isinstance(raw, list):
+        raw = next((v for v in raw if isinstance(v, str) and v.strip()), None)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return raw.strip()
+
+
 async def _sync_cas_organization_if_enabled(
     session, user, user_data: Dict, config: Config
 ) -> None:
     """Reconcile the user's Organization membership with the department
     the CAS assertion carries. Runs only when ``cas_organization_attribute``
     names the attribute holding that department, so an unconfigured
-    deployment leaves memberships untouched."""
+    deployment leaves memberships untouched. When
+    ``cas_organization_code_attribute`` names a stable directory code, the
+    Organization identifier derives from it so a department rename keeps
+    resolving to the same Organization."""
     attribute = getattr(config, "cas_organization_attribute", None)
     if not isinstance(attribute, str) or not attribute.strip():
         return
     attribute = attribute.strip()
-    raw = user_data.get(attribute)
-    if isinstance(raw, list):
-        value = next((v for v in raw if isinstance(v, str) and v.strip()), None)
-    else:
-        value = raw
-    if not isinstance(value, str) or not value.strip():
+    value = _first_cas_attribute_value(user_data, attribute)
+    if value is None:
         logger.warning(
             "CAS organization attribute '%s' is missing or empty; "
             "skipping organization sync. CAS returned attributes: %s",
@@ -1106,8 +1116,12 @@ async def _sync_cas_organization_if_enabled(
             sorted(user_data.keys()),
         )
         return
+    code_attribute = getattr(config, "cas_organization_code_attribute", None)
+    code = None
+    if isinstance(code_attribute, str) and code_attribute.strip():
+        code = _first_cas_attribute_value(user_data, code_attribute.strip())
     await sync_user_organization_membership(
-        session, user.id, AuthProviderEnum.CAS, value
+        session, user.id, AuthProviderEnum.CAS, value, code
     )
     await session.commit()
     # Membership changes alter which models the user can reach; the cached

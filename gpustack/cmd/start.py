@@ -689,6 +689,17 @@ def start_cmd_options(parser_server: argparse.ArgumentParser):
         ),
         default=get_gpustack_env("CAS_ORGANIZATION_ATTRIBUTE"),
     )
+    server_group.add_argument(
+        "--cas-organization-code-attribute",
+        type=str,
+        help=(
+            "Optional CAS XML attribute carrying a stable organization code "
+            "(e.g. 'organizationCode'). When set, the organization identifier "
+            "derives from this code so a department rename maps to the same "
+            "organization."
+        ),
+        default=get_gpustack_env("CAS_ORGANIZATION_CODE_ATTRIBUTE"),
+    )
 
     # External Authentication settings
     server_group.add_argument(
@@ -1248,6 +1259,7 @@ def set_server_options(args, config_data: dict):
         "cas_full_name_attribute",
         "cas_avatar_attribute",
         "cas_organization_attribute",
+        "cas_organization_code_attribute",
         "server_external_url",
         "gateway_concurrency",
         "gateway_plugin_server_url",

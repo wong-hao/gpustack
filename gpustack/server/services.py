@@ -551,6 +551,26 @@ def _organization_name_from_label(label: str) -> str:
     return f"cas-{digest}"
 
 
+def _organization_name_from_code(code: str) -> Optional[str]:
+    """Derive a URL-safe ORG ``name`` from an IdP-supplied organization
+    code.
+
+    The code is a stable directory identifier that survives a rename of
+    the department, so it is preferred over hashing the label: ``12700``
+    becomes ``org-12700``. Codes that leave no ASCII letters or digits,
+    or yield no usable identifier, return ``None`` so the caller falls
+    back to the label-derived name.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", code.strip().lower())
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")
+    if not slug:
+        return None
+    name = f"org-{slug}"[:_ORG_NAME_MAX_LENGTH].rstrip("-")
+    if not re.match(r"^[a-z](?:[a-z0-9-]*[a-z0-9])?$", name):
+        return None
+    return name
+
+
 async def _insert_organization_or_refetch(
     session: AsyncSession,
     name: str,
@@ -601,19 +621,21 @@ async def _insert_organization_or_refetch(
 async def _resolve_organization_for_label(
     session: AsyncSession,
     display_name: str,
+    name: str,
     provider: AuthProviderEnum,
     now: datetime,
 ) -> Optional[Principal]:
     """Match an IdP organization label to an existing Organization or
     create one.
 
-    Matches on ``display_name`` first and the derived ``name`` second,
-    excluding the built-in platform Organization so an assertion can
-    never place users inside it. When several rows match, a row this
-    provider already owns wins over a hand-created one, and the oldest
-    row breaks a remaining tie.
+    Matches on the identifier ``name`` first (so a department rename
+    still resolves through the code-derived identifier) and on
+    ``display_name`` second, excluding the built-in platform Organization
+    so an assertion can never place users inside it. When several rows
+    match, a row this provider already owns wins over a hand-created
+    one, and the oldest row breaks a remaining tie. A provider-owned row
+    matched by identifier takes the assertion's current display name.
     """
-    name = _organization_name_from_label(display_name)
     matches = list(
         (
             await session.exec(
@@ -632,19 +654,28 @@ async def _resolve_organization_for_label(
     if matches:
         matches.sort(
             key=lambda p: (
-                p.display_name != display_name,
+                p.name != name,
                 p.source != provider,
                 p.id or 0,
             )
         )
+        org = matches[0]
         if len(matches) > 1:
             logger.warning(
                 "Organization label '%s' matched %d organizations; using id=%s.",
                 display_name,
                 len(matches),
-                matches[0].id,
+                org.id,
             )
-        return matches[0]
+        if (
+            org.name == name
+            and org.source == provider
+            and org.display_name != display_name
+        ):
+            org.display_name = display_name
+            org.updated_at = now
+            session.add(org)
+        return org
     return await _insert_organization_or_refetch(
         session, name, display_name, provider, now
     )
@@ -655,17 +686,21 @@ async def sync_user_organization_membership(
     user_principal_id: int,
     provider: AuthProviderEnum,
     organization_name: str,
+    organization_code: Optional[str] = None,
 ) -> Optional[Principal]:
     """Place a user in the Organization an external identity source
     asserts for them, creating the Organization when it does not exist.
 
     Called from the CAS callback on every sign-in with the department the
-    campus directory carries. The asserted department is authoritative:
-    the user's provider-sourced ORG memberships are reconciled so it is
-    the only one they hold from this provider. Admin-managed
-    (``source=Local``) memberships and memberships from another provider
-    are never touched, and an OWNER row is left in place rather than
-    leaving an Organization without an owner.
+    campus directory carries. When ``organization_code`` is supplied it
+    derives the Organization identifier (``org-<code>``), so a department
+    rename resolves to the same Organization and only updates its display
+    name; otherwise the identifier is derived from the display name. The
+    asserted department is authoritative: the user's provider-sourced ORG
+    memberships are reconciled so it is the only one they hold from this
+    provider. Admin-managed (``source=Local``) memberships and
+    memberships from another provider are never touched, and an OWNER row
+    is left in place rather than leaving an Organization without an owner.
 
     Reserved display names and the platform Organization are skipped with
     a warning. Caller commits.
@@ -685,8 +720,14 @@ async def sync_user_organization_membership(
         )
         return None
 
+    name = (
+        _organization_name_from_code(organization_code) if organization_code else None
+    ) or _organization_name_from_label(display_name)
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    org = await _resolve_organization_for_label(session, display_name, provider, now)
+    org = await _resolve_organization_for_label(
+        session, display_name, name, provider, now
+    )
     if org is None:
         return None
 

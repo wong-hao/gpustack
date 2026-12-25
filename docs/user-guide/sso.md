@@ -211,9 +211,9 @@ Attribute names, and which attributes a service receives, are decided by the CAS
 
 ### Organization Sync from CAS { #organization-sync-from-cas }
 
-When `--cas-organization-attribute` is set, every CAS login maps that attribute's value (typically a department name) to an Organization. The Organization is matched by `display_name` first and by the identifier derived from it second; when neither matches, one is created with `source=CAS` and the user is added as a `member`. The asserted value is authoritative: CAS-created memberships for a previous value are removed when it changes, while administrator-managed memberships and memberships from another identity provider are left untouched, and an Organization is never stripped of its last `owner` by the sync.
+When `--cas-organization-attribute` is set, every CAS login maps that attribute's value (typically a department name) to an Organization. The Organization is matched by its identifier first and by `display_name` second; when neither matches, one is created with `source=CAS` and the user is added as a `member`. When `--cas-organization-code-attribute` is also set, the identifier derives from that stable department code (`org-<code>`) rather than from the department name, so a renamed department resolves to the same Organization and only its `display_name` is updated. The asserted value is authoritative: CAS-created memberships for a previous value are removed when it changes, while administrator-managed memberships and memberships from another identity provider are left untouched, and an Organization is never stripped of its last `owner` by the sync.
 
-`Organization.name` is an ASCII identifier: it is used as the `${name}` part of the `gpustack-${name}` Kubernetes namespace for GPU-instance resources and as the `<owner-name>/<route>` prefix in model names, so it must match `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`. A Chinese department name therefore cannot be the identifier itself. ASCII labels are turned into kebab-case; labels without ASCII letters or digits (such as Chinese department names) receive a stable, deterministic `cas-<digest>` identifier, while the raw department name is kept as the Organization's `display_name`.
+`Organization.name` is an ASCII identifier: it is used as the `${name}` part of the `gpustack-${name}` Kubernetes namespace for GPU-instance resources and as the `<owner-name>/<route>` prefix in model names, so it must match `^[a-z](?:[a-z0-9\-]*[a-z0-9])?$`. A Chinese department name therefore cannot be the identifier itself. With a code attribute configured, the identifier is `org-<code>` (for example `12700` becomes `org-12700`); without one, ASCII labels are turned into kebab-case and labels without ASCII letters or digits (such as Chinese department names) receive a deterministic `cas-<digest>` identifier. The raw department name is always kept as the Organization's `display_name`.
 
 CAS Single Sign-Out is wired into `/auth/logout` and sends the browser to `<cas-server-url>/logout?service=<server-external-url>` when the active session originated from CAS. Set `--cas-logout-service-url` when the CAS service registry authorizes only URLs with a path component; the value must match what is registered on the CAS server.
 
@@ -231,6 +231,7 @@ The following CLI flags are available for CAS configuration:
 | `--cas-full-name-attribute` (Optional)        | CAS XML attribute name to use as the user's full name, e.g., `displayName`. Falls back to a `displayName` attribute if present, otherwise the username.                                    |
 | `--cas-avatar-attribute` (Optional)           | CAS XML attribute name to use as the user's avatar URL.                                                                                                                                    |
 | `--cas-organization-attribute` (Optional)     | CAS XML attribute name carrying the user's organization, e.g., `organizationName`. When set, each CAS login matches or creates an Organization with that name and places the user in it. Leave unset to leave memberships untouched. |
+| `--cas-organization-code-attribute` (Optional) | CAS XML attribute name carrying a stable organization code, e.g., `organizationCode`. When set, the Organization identifier derives from this code (`org-<code>`), so a department rename keeps resolving to the same Organization. |
 | `--external-auth-provider-name` (Optional)    | Name of the identity provider shown on the login page's SSO button, e.g., `Campus SSO`. Defaults to `CAS` when unset.                                                                       |
 | `--external-auth-default-inactive` (Optional) | Prevents new SSO users from being activated by default.                                                                                                                                    |
 
@@ -246,6 +247,7 @@ GPUSTACK_CAS_USERNAME_ATTRIBUTE="uid"
 GPUSTACK_CAS_FULL_NAME_ATTRIBUTE="displayName"
 GPUSTACK_CAS_AVATAR_ATTRIBUTE=""
 GPUSTACK_CAS_ORGANIZATION_ATTRIBUTE="organizationName"
+GPUSTACK_CAS_ORGANIZATION_CODE_ATTRIBUTE="organizationCode"
 GPUSTACK_EXTERNAL_AUTH_PROVIDER_NAME="Campus SSO"
 GPUSTACK_EXTERNAL_AUTH_DEFAULT_INACTIVE="true"
 ```
