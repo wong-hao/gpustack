@@ -1,4 +1,4 @@
-# Exported from GPUStack v0.0.0 at 2026-12-25T12:08:12Z
+# Exported from GPUStack v0.0.0 at 2026-12-26T03:26:40Z
 name: deepseek-v4.1-flash-1214-int8
 cluster_name: 810E
 source: local_path
@@ -65,7 +65,7 @@ backend_parameters:
 - --speculative-algorithm=DSPARK
 - --speculative-dspark-block-size=5
 - '--engram-config ''{"placement": "cpu", "replication": "per_node"}'''
-image_name: accr-registry.cn-wulanchabu.cr.aliyuncs.com/acc/sglang:v1.0.0-ppu2.2.1-20261218
+image_name: accr-registry.cn-wulanchabu.cr.aliyuncs.com/acc/sglang:v1.0.0-ppu2.2.2-20261220
 native_anthropic_api: false
 request_priority_mode: AUTO
 env:
@@ -77,7 +77,7 @@ env:
   CUDA_COREDUMP_GENERATION_FLAGS: skip_nonrelocated_elf_images
   GPUSTACK_SERVICE_PORT_RANGE: 40000-40127
   SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR: /bmcp_lvm_fs/ssd_offload
-  SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE: 5120G
+  SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE: 6144G
   SGLANG_HICACHE_FILE_BACKEND_MIN_FREE_SPACE: 1024G
   SGLANG_HICACHE_FILE_BACKEND_EVICTION_RATIO: '0.9'
   SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE: '1'
