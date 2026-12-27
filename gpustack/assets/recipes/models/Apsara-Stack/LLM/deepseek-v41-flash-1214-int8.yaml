@@ -1,4 +1,4 @@
-# Exported from GPUStack v0.0.0 at 2026-12-26T03:26:40Z
+# Exported from GPUStack v0.0.0 at 2026-12-27T02:36:44Z
 name: deepseek-v41-flash-1214-int8
 cluster_name: 810E
 source: local_path
@@ -47,10 +47,6 @@ backend_parameters:
 - --tool-call-parser=auto
 - --enable-metrics
 - --ep-size=16
-- --enable-hierarchical-cache
-- --hicache-ratio=2
-- --hicache-storage-backend=file
-- --enable-cache-report
 - --quantization=w8a8_int8
 - --dtype=bfloat16
 - --kv-cache-dtype=fp8_e4m3
@@ -64,6 +60,11 @@ backend_parameters:
 - --weight-loader-drop-cache-after-load
 - --speculative-algorithm=DSPARK
 - --speculative-dspark-block-size=5
+- --enable-hierarchical-cache
+- --hicache-ratio=2
+- --hicache-storage-backend=fast_file
+- --hicache-storage-backend-extra-config={"max_size":"6144G","min_free_space":"1024G","enable_metadata_cache":true,"read_workers":8}
+- --enable-cache-report
 - '--engram-config ''{"placement": "cpu", "replication": "per_node"}'''
 image_name: accr-registry.cn-wulanchabu.cr.aliyuncs.com/acc/sglang:v1.0.0-ppu2.2.2-20261220
 native_anthropic_api: false
@@ -77,10 +78,6 @@ env:
   CUDA_COREDUMP_GENERATION_FLAGS: skip_nonrelocated_elf_images
   GPUSTACK_SERVICE_PORT_RANGE: 40000-40127
   SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR: /bmcp_lvm_fs/ssd_offload
-  SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE: 6144G
-  SGLANG_HICACHE_FILE_BACKEND_MIN_FREE_SPACE: 1024G
-  SGLANG_HICACHE_FILE_BACKEND_EVICTION_RATIO: '0.9'
-  SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE: '1'
   SGLANG_OPT_DSV41_DECODE_TP_SP: '1'
   SGLANG_DSV4_FP4_EXPERTS: '0'
   SGLANG_OPT_USE_MULTI_STREAM_OVERLAP: '1'
@@ -98,4 +95,4 @@ extended_kv_cache:
 speculative_config:
   enabled: false
 generic_proxy: false
-enable_model_route: true
+enable_model_route: false
