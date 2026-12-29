@@ -1,4 +1,4 @@
-# Exported from GPUStack v0.0.0 at 2026-12-27T02:36:47Z
+# Exported from GPUStack v0.0.0 at 2026-12-29T08:41:41Z
 name: deepseek-v41-flash-1214-int8-tp8
 cluster_name: 810E
 source: local_path
@@ -27,8 +27,8 @@ backend_parameters:
 - --dsa-decode-backend=flashmla_kv
 - --mem-fraction-static=0.85
 - --chunked-prefill-size=8192
-- --max-running-requests=48
-- --cuda-graph-max-bs-decode=48
+- --max-running-requests=16
+- --cuda-graph-max-bs-decode=16
 - --num-continuous-decode-steps=1
 - --disable-custom-all-reduce
 - --disable-shared-experts-fusion
@@ -50,8 +50,6 @@ backend_parameters:
 - --disable-prefill-cuda-graph
 - --enable-decoder-swa-bounded-replay
 - --weight-loader-drop-cache-after-load
-- --speculative-algorithm=DSPARK
-- --speculative-dspark-block-size=5
 - --enable-hierarchical-cache
 - --hicache-ratio=2
 - --hicache-storage-backend=fast_file
