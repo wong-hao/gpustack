@@ -99,6 +99,7 @@ GPUStack 支持通过多种环境变量进行配置。
 | 变量                            | 说明                  | 默认值 | 适用对象 |
 | ----------------------------------- | ---------------------------- | ------- | ---------- |
 | `GPUSTACK_SERVER_CACHE_TTL_SECONDS` | Server 缓存 TTL，单位为秒。 | `600`   | Server     |
+| `GPUSTACK_AUTH_CACHE_TTL_SECONDS`   | 单节点 Server 上提交后主动失效的认证缓存（`UserService.get_by_id`、`APIKeyService.get_by_access_key`）TTL，单位为秒。多副本部署继续使用 `GPUSTACK_SERVER_CACHE_TTL_SECONDS`。直接修改数据库中的凭据（绕过 ORM 钩子）在单节点上最多可能需要等待该 TTL（默认 1 小时）才会生效。 | `3600`  | Server     |
 
 ### 身份认证与安全 { #authentication-security }
 
@@ -139,6 +140,8 @@ TLS 协议版本配置会写入 `GPUSTACK_GATEWAY_MIRROR_INGRESS_NAME` 指定的
 | `GPUSTACK_TRACE_OTLP_ENDPOINT` | 外部追踪接收端的 OTLP/gRPC `host:port`。配置后替代默认的内置 Tempo 接收端。 | — | Server & Worker |
 | `GPUSTACK_TRACE_ADVERTISE_ENDPOINT` | 新生成的 Worker 注册命令中使用的外部 OTLP/gRPC 接收端地址，格式为 `host:port`。启用 Server 追踪写入 API 时（包括使用内置 Tempo 时），GPUStack 会忽略此设置。 | — | Server |
 | `GPUSTACK_TRACE_QUERY_URL` | 部署详情查询 Trace 使用的 Tempo HTTP(S) 基础 URL。 | — | Server |
+| `GPUSTACK_TRACE_INGEST_PORT` | 独立进程 trace-ingest 接收 Worker 上报的内部 HTTP 端口。无需向公网开放。 | `30082` | Server |
+| `GPUSTACK_WORKER_TRACE_INGEST_PORT` | Worker 上报追踪数据时使用的 Server 端口。同一 Helm release 使用内置 Tempo 和默认 Server URL 时由 Chart 自动设置。 该设置仅对 HTTP 生效。使用 HTTPS 时，Worker 按配置的网关地址上报。 | — | Worker |
 | `GPUSTACK_LOG_OTLP_ENDPOINT` | 完整的 OTLP/HTTP 日志写入 URL，例如 `http://<collector-host>:4318/v1/logs`。设置后启用结构化日志上报。 | — | Server & Worker |
 | `GPUSTACK_LOG_QUERY_URL` | 通过 `GET /v2/system/logs` 与 `query_system_logs` 助手/MCP 工具查询已导出平台日志所使用的 Loki HTTP(S) 基础 URL。参见[系统健康与导出日志查询](user-guide/observability.md#system-health-and-exported-log-queries)。 | — | Server |
 | `GPUSTACK_LOG_QUERY_AUTHORIZATION` | HTTPS Loki 日志查询使用的 `Authorization` 请求头值。要求 `GPUSTACK_LOG_QUERY_URL` 使用 `https://`。 | — | Server |
@@ -289,7 +292,6 @@ TLS 协议版本配置会写入 `GPUSTACK_GATEWAY_MIRROR_INGRESS_NAME` 指定的
 | `PYPI_PACKAGES_INSTALL`                                   | 在模型推理或基准测试容器启动前安装的额外 PyPI 包。多个包以空格分隔。可用时脚本使用 `uv pip install`，否则使用 `pip install`。用于基准测试时，可通过基准测试的 `env` 字段配置（例如升级 `transformers` 或安装分词器依赖）。 | (empty) | 模型 & 基准测试 |
 | `GPUSTACK_MODEL_RAM_CLAIM`                                | 用户声明的模型 RAM 需求（单位为 Byte），供调度器进行容量规划。                                                                                                                                                                                                                         | (empty) | 模型          |
 | `GPUSTACK_MODEL_VRAM_CLAIM`                               | 用户声明的模型 VRAM 需求（单位为 Byte），供调度器进行容量规划。                                                                                                                                                                                                                        | (empty) | 模型          |
-| `GPUSTACK_APPLY_QWEN3_RERANKER_TEMPLATES`                 | 向请求体应用 Qwen3 reranker 模板。使用方法请参阅 https://huggingface.co/Qwen/Qwen3-Reranker-0.6B。                                                                                                                                                                                                    | (empty) | 模型          |
 | `GPUSTACK_SKIP_MODEL_EVALUATION`                          | 在部署顶层 `env` 中设置非空值（例如 `1`），模型元数据评估出错时仍可继续预检。模型目录的规格可以提供该变量的默认值。预检照常校验输入，并在条件允许时估算资源需求。对于 PD，此设置会跳过早期卡型检查，且仅在未设置校验策略时跳过 P/D 配对检查。实际调度和启动时的检查照常执行。 | (empty) | 模型          |
 | `GPUSTACK_MANUAL_DP` | GPUStack 2.3.1 之后新增。设为 `1`，可在新版 vLLM MP 部署中保留通过多个独立部署手动部署 DP 的方式。 | `0` | 模型 |
 | `GPUSTACK_SKIP_GPU_COUNT_CHECK`                           | 跳过“手动选择的 GPU 数量必须等于并行 world size（tp×pp×dp）”的验证。仅在手动选择 GPU 时生效，不影响自动调度。适用于并行参数有意不同于所选 GPU 数量的手动单节点部署。 | (empty) | 模型          |

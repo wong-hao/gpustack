@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Form, Request, Response
 from gpustack.api.exceptions import (
     ConflictException,
     ErrorResponse,
+    InternalServerErrorException,
     InvalidException,
     UnauthorizedException,
     BadRequestException,
@@ -27,7 +28,11 @@ from gpustack.schemas.users import UpdatePassword
 from gpustack.schemas.principals import PrincipalType
 from gpustack.schemas.request_priority_classes import default_request_priority_class
 from gpustack.schemas.users import User, AuthProviderEnum
-from gpustack.security import JWTManager, session_revocation_key
+from gpustack.security import (
+    JWTManager,
+    parse_session_jwt_claims,
+    session_revocation_key,
+)
 from gpustack.api.auth import (
     SESSION_COOKIE_NAME,
     OIDC_ID_TOKEN_COOKIE_NAME,
@@ -965,7 +970,8 @@ async def saml_callback(request: Request, session: SessionDep):
 
     jwt_manager: JWTManager = request.app.state.jwt_manager
     access_token = jwt_manager.create_jwt_token(
-        username=username,
+        username=user.name,
+        user_id=user.id,
     )
     response = RedirectResponse(url='/', status_code=303)
     response.set_cookie(
@@ -1328,7 +1334,8 @@ async def oidc_callback(request: Request, session: SessionDep):
 
     jwt_manager: JWTManager = request.app.state.jwt_manager
     access_token = jwt_manager.create_jwt_token(
-        username=username,
+        username=user.name,
+        user_id=user.id,
     )
     response = RedirectResponse(url='/')
     response.delete_cookie(key=OIDC_STATE_COOKIE_NAME)
@@ -1408,18 +1415,47 @@ def _cas_service_url(request: Request, config: Config) -> str:
     value must match between ``/login`` and ``serviceValidate``, so
     derive it from one source.
 
-    Preference order: explicit ``cas_callback_url`` override →
-    ``{server_external_url}/<callback path>`` (robust behind a reverse
-    proxy that rewrites Host or terminates TLS) → ``request.url_for``
-    (last-resort derivation from the incoming request, fine for
-    direct-access dev / single-host setups).
+    The value comes strictly from operator configuration: explicit
+    ``cas_callback_url`` override first, otherwise
+    ``{server_external_url}/<callback path>``. Request headers such as
+    ``Host`` or ``X-Forwarded-Host`` are never consulted, so a caller
+    cannot validate a CAS ticket bound to another host against this
+    server.
     """
-    if config.cas_callback_url:
-        return config.cas_callback_url
-    callback_path = request.app.url_path_for("cas_callback")
-    if config.server_external_url:
-        return f"{config.server_external_url.rstrip('/')}{callback_path}"
-    return str(request.url_for("cas_callback"))
+    cas_callback_url = (config.cas_callback_url or "").strip()
+    if cas_callback_url:
+        return cas_callback_url
+    server_external_url = (config.server_external_url or "").strip()
+    if server_external_url:
+        callback_path = request.app.url_path_for("cas_callback")
+        return f"{server_external_url.rstrip('/')}{callback_path}"
+    raise InternalServerErrorException(
+        message=(
+            "CAS authentication requires either 'cas_callback_url' or "
+            "'server_external_url' to be configured."
+        )
+    )
+
+
+def _cas_logout_url(config: Config) -> str:
+    """Build the CAS Single Sign-Out URL using only operator-configured
+    URLs so request headers cannot redirect logout to an untrusted host.
+    """
+    base = config.cas_server_url.rstrip("/")
+    # Some registries authorize only service URLs with a path component,
+    # so allow an explicit override of the default ``server_external_url``.
+    redirect_uri = (config.cas_logout_service_url or "").strip()
+    if not redirect_uri:
+        redirect_uri = (config.server_external_url or "").strip()
+    if not redirect_uri:
+        cas_callback_url = (config.cas_callback_url or "").strip()
+        if cas_callback_url:
+            parsed = urlparse(cas_callback_url)
+            if parsed.scheme and parsed.netloc:
+                redirect_uri = f"{parsed.scheme}://{parsed.netloc}/"
+    if redirect_uri:
+        return f"{base}/logout?service={quote(redirect_uri, safe='')}"
+    return f"{base}/logout"
 
 
 async def validate_cas_ticket(
@@ -1597,7 +1633,10 @@ async def cas_callback(request: Request, session: SessionDep):
     await authorize_login(request, session, user)
     await _sync_cas_organization_if_enabled(session, user, user_data, config)
     jwt_manager: JWTManager = request.app.state.jwt_manager
-    access_token = jwt_manager.create_jwt_token(username=username)
+    access_token = jwt_manager.create_jwt_token(
+        username=user.name,
+        user_id=user.id,
+    )
     response = RedirectResponse(url="/")
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -1636,6 +1675,7 @@ async def login(
     jwt_manager: JWTManager = request.app.state.jwt_manager
     access_token = jwt_manager.create_jwt_token(
         username=user.name,
+        user_id=user.id,
     )
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -1670,10 +1710,7 @@ async def _revoke_session_cookie(request: Request) -> None:
         payload = jwt_manager.decode_jwt_token(token)
     except Exception:
         return
-    if not isinstance(payload, dict):
-        return
-    subject = payload.get("sub")
-    if not isinstance(subject, str) or not subject:
+    if parse_session_jwt_claims(payload) is None:
         return
 
     now = datetime.now(timezone.utc)
@@ -1759,14 +1796,7 @@ async def logout(request: Request):
     elif config.external_auth_type == AuthProviderEnum.CAS and config.cas_server_url:
         # CAS Single Sign-Out: the browser hits ``{cas}/logout?service=…``
         # which terminates the CAS session and bounces back to ``service``.
-        # Some registries authorize only service URLs with a path
-        # component, so allow an explicit override of the default
-        # ``server_external_url``.
-        base = config.cas_server_url.rstrip("/")
-        redirect_uri = config.cas_logout_service_url or str(
-            config.server_external_url or request.base_url
-        )
-        external_logout_url = f"{base}/logout?service={quote(redirect_uri, safe='')}"
+        external_logout_url = _cas_logout_url(config)
     sso_login = request.cookies.get(SSO_LOGIN_COOKIE_NAME)
     content = json.dumps({"logout_url": external_logout_url}) if sso_login else ""
     resp = Response(content=content, media_type="application/json")

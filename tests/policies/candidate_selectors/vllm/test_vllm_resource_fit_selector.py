@@ -634,7 +634,7 @@ async def test_select_candidates(
             return_value=True,
         ),
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -899,7 +899,7 @@ async def test_select_candidates_headless(
             return_value=True,
         ),
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -1154,7 +1154,7 @@ async def test_select_candidates_from_different_gpu_types(
             return_value=True,
         ),
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -1226,7 +1226,7 @@ async def test_auto_schedule_single_work_single_gpu(config):
 
     with (
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -1321,7 +1321,7 @@ async def test_auto_schedule_single_work_multi_gpu(
 
     with (
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -1613,6 +1613,48 @@ async def test_ray_placement_skips_bound_workers_and_keeps_alternatives(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [1, 2])
+async def test_manual_mp_uses_disjoint_worker_pairs(
+    distributed_selector, monkeypatch, replicas
+):
+    monkeypatch.setattr(
+        'gpustack.policies.candidate_selectors.base_candidate_selector.get_pretrained_config_with_workers',
+        AsyncMock(
+            return_value=SimpleNamespace(
+                num_attention_heads=32, max_position_embeddings=8192
+            )
+        ),
+    )
+    workers = [
+        linux_nvidia_22_H100_80gx8(),
+        linux_nvidia_23_H100_80gx8(),
+        linux_nvidia_24_H100_80gx8(),
+        linux_nvidia_25_H100_80gx8(),
+    ]
+    model = make_model(
+        16,
+        [f"{worker.name}:cuda:{i}" for worker in workers for i in range(8)],
+        backend=BackendEnum.VLLM,
+        backend_parameters=[
+            "--tp=16",
+            "--distributed-executor-backend=mp",
+            "--gpu-memory-utilization=0.8",
+        ],
+    )
+    model.replicas = replicas
+    offer = await count_offer_slots(
+        lambda instances: distributed_selector(model, instances), workers, [], limit=2
+    )
+
+    assert offer.unavailable is None
+    assert offer.slots == 2, offer.notes
+    for candidate, pair in zip(offer.placements, (workers[:2], workers[2:])):
+        assert set(member_worker_ids(candidate)) == {worker.id for worker in pair}
+        [subordinate] = candidate.subordinate_workers
+        assert candidate.gpu_indexes == subordinate.gpu_indexes == list(range(8))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'parameters,manual_dp,slots',
     [
@@ -1778,7 +1820,7 @@ async def test_auto_schedule_multi_work_multi_gpu(config):
 
     with (
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -1861,7 +1903,7 @@ async def test_manual_schedule_multi_work_multi_gpu(config):
 
     with (
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -2362,7 +2404,7 @@ async def test_output_schedule_msg(config, index, workers, model, expect_msg):
 
     with (
         patch(
-            'gpustack.schemas.workers.Worker.all',
+            'gpustack.schemas.workers.Worker.all_by_ids',
             return_value=workers,
         ),
         patch(
@@ -2446,7 +2488,7 @@ async def test_lora_vram_claim_in_output_schedule_msg(config):
             side_effect=fake_get_model_weight_size,
         ),
         patch(
-            "gpustack.schemas.workers.Worker.all",
+            "gpustack.schemas.workers.Worker.all_by_ids",
             return_value=workers,
         ),
         patch(
@@ -2510,7 +2552,7 @@ async def test_a_shared_kv_cache_books_no_host_ram(config):
             'gpustack.scheduler.scheduler.BackendFrameworkFilter._has_supported_runners',
             return_value=True,
         ),
-        patch('gpustack.schemas.workers.Worker.all', return_value=workers),
+        patch('gpustack.schemas.workers.Worker.all_by_ids', return_value=workers),
         patch(
             'gpustack.policies.worker_filters.backend_framework_filter.async_session',
             return_value=mock_async_session(),
@@ -2558,7 +2600,7 @@ async def test_a_member_is_priced_by_what_it_reserves_not_by_its_weights(config)
             'gpustack.scheduler.scheduler.BackendFrameworkFilter._has_supported_runners',
             return_value=True,
         ),
-        patch('gpustack.schemas.workers.Worker.all', return_value=workers),
+        patch('gpustack.schemas.workers.Worker.all_by_ids', return_value=workers),
         patch(
             'gpustack.policies.worker_filters.backend_framework_filter.async_session',
             return_value=mock_async_session(),

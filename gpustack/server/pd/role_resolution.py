@@ -417,7 +417,7 @@ def _validate_nixl_connector_override(
 ) -> None:
     overrides = [
         tokens
-        for flag, tokens in argument_groups(parameters)
+        for flag, tokens in argument_groups(parameters, tokenized=True)
         if flag == '--kv-transfer-config'
     ]
     if not overrides:
@@ -800,7 +800,7 @@ def _enable_stock_vllm_discovery(
         _VLLM_HASH_ALGORITHM_FLAG: [_VLLM_HASH_ALGORITHM_FLAG, 'sha256_cbor'],
         '--enable-prefix-caching': ['--enable-prefix-caching'],
     }
-    flags = argument_groups(prefill.backend_parameters)
+    flags = argument_groups(prefill.backend_parameters, tokenized=True)
     if (
         {flag for flag, _ in flags}
         & {
@@ -910,7 +910,9 @@ def _check_sglang_events_engine(
         '--tokenizer',
         '--tokenizer-path',
         '--tokenizer-revision',
-    } & {flag for flag, _ in argument_groups(resolved.backend_parameters)}
+    } & {
+        flag for flag, _ in argument_groups(resolved.backend_parameters, tokenized=True)
+    }
     if incompatible:
         raise PDRoleConflict(
             'sglang_events_tokenizer_mismatch',
@@ -1146,7 +1148,9 @@ def _managed_router_args(
     required = dict.fromkeys(router.platform_owned_flags, 'platform')
     groups = dict(argument_groups(router.connection_args))
     required.update(dict.fromkeys(groups, 'recipe'))
-    authored = dict(argument_groups(safe_split(command))) if command else {}
+    authored = (
+        dict(argument_groups(safe_split(command), tokenized=True)) if command else {}
+    )
     for flag in authored.keys() & required.keys():
         if flag not in groups or _flag_values(authored[flag]) != _flag_values(
             groups[flag]

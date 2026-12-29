@@ -43,8 +43,13 @@ from gpustack.schemas.images import (
 from gpustack.schemas.model_usage import OperationEnum
 from gpustack.schemas.api_keys import ApiKey
 from gpustack.schemas.models import Model
+from gpustack.schemas.principals import PrincipalType
 from gpustack.schemas.users import User
-from gpustack.security import JWTManager, session_revocation_key
+from gpustack.security import (
+    JWTManager,
+    parse_session_jwt_claims,
+    session_revocation_key,
+)
 from gpustack.api.auth import (
     GATEWAY_HOP_HEADER,
     OIDC_ID_TOKEN_COOKIE_NAME,
@@ -57,7 +62,8 @@ from gpustack.server.metrics_collector import (
     ModelUsageMetrics,
     accumulate_gateway_metrics,
 )
-from gpustack.server.services import RevokedSessionService
+from gpustack.server.services import RevokedSessionService, UserService
+from gpustack.server.worker_request import is_event_stream
 from gpustack.api.types.openai_ext import CreateEmbeddingResponseExt, CompletionExt
 from gpustack.utils.asgi import get_route_path
 
@@ -73,6 +79,9 @@ _VLLM_PD_RESPONSE_ID = re.compile(
 )
 
 
+_GATEWAY_HOP_HEADER_BYTES = GATEWAY_HOP_HEADER.lower().encode("latin-1")
+
+
 class GatewayHopMiddleware:
     """Trust and remove the gateway tracing marker at the server boundary."""
 
@@ -82,6 +91,18 @@ class GatewayHopMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        # Fast path: skip Starlette Header/MutableHeaders allocation when the
+        # gateway hop header is absent (the common case for direct worker traffic).
+        raw_headers = scope.get("headers") or ()
+        has_hop_header = any(
+            k == _GATEWAY_HOP_HEADER_BYTES or k.lower() == _GATEWAY_HOP_HEADER_BYTES
+            for k, _ in raw_headers
+        )
+        if not has_hop_header:
+            scope.setdefault("state", {})[GATEWAY_HOP_TRUSTED_STATE] = False
             await self.app(scope, receive, send)
             return
 
@@ -348,6 +369,14 @@ async def _record_non_streaming_usage(
         logger.error("Error processing model usage (%s)", type(e).__name__)
 
 
+async def _record_raw_stream_usage(request: Request, operation: OperationEnum) -> None:
+    """Record a streamed response that carries no usage of its own."""
+    try:
+        await record_model_usage(request, None, operation)
+    except Exception as e:
+        logger.error("Error processing model usage (%s)", type(e).__name__)
+
+
 async def _process_streaming_chunk_bytes(
     chunk: bytes,
     request: Request,
@@ -392,6 +421,7 @@ class _ModelUsageResponder:
         self._request: Optional[Request] = None
         self._passthrough = False
         self._is_stream = False
+        self._is_raw_stream = False
         self._status_code = 200
         self._stream_response_class = response_class
         self._start_message: Optional[Message] = None
@@ -454,8 +484,20 @@ class _ModelUsageResponder:
             return
 
         self._request = Request(self._scope)
-        self._is_stream = bool(getattr(self._request.state, "stream", False))
-        if self._is_stream:
+        content_type = Headers(raw=message.get("headers", ())).get("content-type")
+        stream = bool(getattr(self._request.state, "stream", False))
+        self._is_stream = stream and is_event_stream(content_type)
+        # Streamed audio is neither SSE to parse nor a body to buffer. A JSON
+        # answer to a streaming request is complete and carries its usage, so
+        # it takes the buffered path.
+        self._is_raw_stream = (
+            stream
+            and not self._is_stream
+            and not content_type.lower().startswith("application/json")
+        )
+        if self._is_raw_stream:
+            await self._send(message)
+        elif self._is_stream:
             self._stream_response_class = _stream_response_class_for(
                 self._response_class
             )
@@ -467,6 +509,15 @@ class _ModelUsageResponder:
     async def _handle_body(self, message: Message) -> None:
         chunk = message.get("body", b"")
         more_body = message.get("more_body", False)
+        if self._is_raw_stream:
+            if chunk and not hasattr(self._request.state, "first_token_time"):
+                self._request.state.first_token_time = datetime.now(timezone.utc)
+            # Record before the terminal frame, like streamed images below.
+            if not more_body:
+                await _record_raw_stream_usage(self._request, self._operation)
+            await self._send(message)
+            return
+
         if self._is_stream:
             out_message = message
             if chunk:
@@ -933,6 +984,35 @@ def _response_sets_cookie(set_cookies: list[str], name: str) -> bool:
 _LOGOUT_PATHS = frozenset({"/auth/logout", "/auth/saml/logout/callback"})
 
 
+def _is_renewable_session_user(user: Optional[User], uid: int, username: str) -> bool:
+    return (
+        user is not None
+        and user.id == uid
+        and user.kind == PrincipalType.USER
+        and user.deleted_at is None
+        and user.is_active
+        and user.name == username
+    )
+
+
+async def _verify_refreshable_session(
+    revocation_key: str, uid: int, username: str
+) -> Optional[User]:
+    try:
+        if await RevokedSessionService().is_revoked(revocation_key):
+            return None
+        user = await UserService().get_by_id(uid)
+    except Exception:
+        logger.warning(
+            "Failed to verify session state during cookie refresh; skipping renewal",
+            exc_info=True,
+        )
+        return None
+    if not _is_renewable_session_user(user, uid, username):
+        return None
+    return user
+
+
 async def _maybe_refresh_session_cookies(
     scope: Scope, cookies: dict[str, str], token: str
 ) -> Optional[list[tuple[str, bytes]]]:
@@ -944,7 +1024,11 @@ async def _maybe_refresh_session_cookies(
         return None
     try:
         payload = jwt_manager.decode_jwt_token(token)
-        if not payload:
+        parsed = parse_session_jwt_claims(payload)
+        if parsed is None:
+            return None
+        username, uid, purpose = parsed
+        if purpose is not None or uid is None:
             return None
         # Renew once remaining lifetime falls below 15 minutes, or half the
         # configured lifetime for shorter sessions so fresh tokens are not
@@ -953,20 +1037,14 @@ async def _maybe_refresh_session_cookies(
         renewal_window = min(15 * 60, max_age / 2)
         if payload['exp'] - time.time() < renewal_window:
             revocation_key = session_revocation_key(payload, token)
-            try:
-                if await RevokedSessionService().is_revoked(revocation_key):
-                    return None
-            except Exception:
-                logger.warning(
-                    "Failed to check session revocation state during cookie refresh; "
-                    "skipping renewal",
-                    exc_info=True,
-                )
+            user = await _verify_refreshable_session(revocation_key, uid, username)
+            if user is None:
                 return None
             secure = scope.get("scheme") == "https"
             new_token = jwt_manager.create_jwt_token(
-                username=payload['sub'],
+                username=user.name,
                 sid=revocation_key,
+                user_id=user.id,
             )
             refreshed = [
                 (
@@ -1007,6 +1085,11 @@ class RefreshTokenMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or ()
+        if not any(k == b"cookie" or k.lower() == b"cookie" for k, _ in raw_headers):
             await self.app(scope, receive, send)
             return
 

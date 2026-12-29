@@ -251,6 +251,12 @@ def start_cmd_options(parser_server: argparse.ArgumentParser):
         ),
     )
     server_group.add_argument(
+        "--trace-ingest-port",
+        type=int,
+        help="Internal HTTP port for authenticated Worker trace uploads.",
+        default=get_gpustack_env("TRACE_INGEST_PORT"),
+    )
+    server_group.add_argument(
         "--usage-ingest-port",
         type=int,
         help="Port to bind the gateway usage-ingest service to.",
@@ -640,13 +646,13 @@ def start_cmd_options(parser_server: argparse.ArgumentParser):
     server_group.add_argument(
         "--cas-server-url",
         type=str,
-        help="CAS (Central Authentication Service) server base URL, e.g., 'https://cas.example.com/cas'. Setting this enables CAS login.",
+        help="CAS (Central Authentication Service) server base URL, e.g., 'https://cas.example.com/cas'. Setting this enables CAS login and requires --cas-callback-url or --server-external-url.",
         default=get_gpustack_env("CAS_SERVER_URL"),
     )
     server_group.add_argument(
         "--cas-callback-url",
         type=str,
-        help="CAS callback URL registered with the CAS server. Defaults to `<server-url>/auth/cas/callback` when unset.",
+        help="CAS callback URL registered with the CAS server. Required when CAS is enabled unless --server-external-url is set (in which case it defaults to `<server-external-url>/auth/cas/callback`).",
         default=get_gpustack_env("CAS_CALLBACK_URL"),
     )
     server_group.add_argument(
@@ -1063,7 +1069,7 @@ def load_config_from_yaml(yaml_file: str) -> Dict[str, Any]:
         return yaml.safe_load(file)
 
 
-def parse_args(args: argparse.Namespace, for_usage_ingest: bool = False) -> Config:
+def parse_args(args: argparse.Namespace, for_ingest: bool = False) -> Config:
     config_data = {}
     if args.config_file:
         config_data.update(load_config_from_yaml(args.config_file))
@@ -1073,13 +1079,11 @@ def parse_args(args: argparse.Namespace, for_usage_ingest: bool = False) -> Conf
     set_server_options(args, config_data)
     set_worker_options(args, config_data)
     _contribute_plugin_config(args, config_data)
-    if for_usage_ingest:
+    if for_ingest:
         # Config.__init__ resolves the external-auth provider, which for OIDC
         # fetches the discovery document over the network, and validates the
-        # TLS file settings. The ingest service authenticates reports with the
-        # derived gateway token over plain HTTP: it neither needs the
-        # provider nor should its startup depend on the IdP, and the TLS
-        # files the server mounts are not mounted in its pod.
+        # TLS file settings. Ingest services use gateway or Worker credentials. They do
+        # not need interactive sign-in or the public API TLS files.
         for option in (
             "oidc_issuer",
             "saml_idp_server_url",
@@ -1200,6 +1204,7 @@ def set_server_options(args, config_data: dict):
         "metrics_port",
         "database_port",
         "disable_metrics",
+        "trace_ingest_port",
         "usage_ingest_port",
         "usage_ingest_address",
         "disable_usage_ingest",

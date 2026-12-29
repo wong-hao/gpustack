@@ -358,10 +358,10 @@ class Config(WorkerConfig, BaseSettings):
     # with or without the ``cas:`` namespace prefix, so most CAS
     # servers in the wild work without extra tuning.
     cas_server_url: Optional[str] = None  # e.g. https://cas.example.com/cas
-    # Defaults to ``{server_external_url}/auth/cas/callback`` at request
-    # time when unset, but the ``service`` parameter sent to CAS must
-    # match what's registered on the CAS server, so allow an override
-    # for deployments fronted by a proxy that rewrites paths.
+    # Required unless ``server_external_url`` is set; when unset, the CAS
+    # ``service`` URL is built as ``{server_external_url}/auth/cas/callback``.
+    # The value must match what is registered on the CAS server and is never
+    # derived from request headers.
     cas_callback_url: Optional[str] = None
     # ``service`` parameter sent to the CAS server on logout — the URL the
     # browser is bounced back to once the CAS session ends. Defaults to
@@ -439,6 +439,9 @@ class Config(WorkerConfig, BaseSettings):
     trace_query_tls_dir: Optional[str] = None
     trace_otlp_tls_dir: Optional[str] = None
     trace_ingest_url: Optional[str] = None
+    trace_ingest_port: int = Field(default=30082, gt=0, le=65535)
+    # In-release Helm Workers contact the Server service without using Ingress.
+    worker_trace_ingest_port: Optional[int] = Field(default=None, gt=0, le=65535)
     builtin_tempo_otlp_listen_address: str = "127.0.0.1"
     builtin_tempo_otlp_port: int = Field(default=4317, gt=0, le=65535)
     builtin_tempo_otlp_http_port: int = Field(default=4318, gt=0, le=65535)
@@ -691,6 +694,25 @@ class Config(WorkerConfig, BaseSettings):
         ):
             raise ValueError("Log query authentication and custom CAs require HTTPS")
         return self
+
+    @field_validator("cas_callback_url")
+    @classmethod
+    def _validate_cas_callback_url(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if not value:
+            return None
+        try:
+            validate_http_url(
+                value,
+                allowed_schemes=("http", "https"),
+                allow_credentials=False,
+                allow_fragment=False,
+                allow_port_zero=False,
+                max_length=None,
+            )
+        except URLSecurityError:
+            raise ValueError("cas_callback_url must be a valid HTTP(S) URL") from None
+        return value
 
     @field_validator("trusted_proxy_cidrs")
     @classmethod
@@ -1118,6 +1140,36 @@ class Config(WorkerConfig, BaseSettings):
             self.external_auth_type = AuthProviderEnum.SAML
         elif self.cas_server_url:
             self.external_auth_type = AuthProviderEnum.CAS
+            self._validate_cas_callback_config()
+
+    def _validate_cas_callback_config(self) -> None:
+        """Require an operator-configured CAS callback or external URL.
+
+        The CAS ``service`` parameter binds a service ticket to this server
+        and must come from static configuration rather than request headers.
+        """
+        external_url = (self.server_external_url or "").strip()
+        if not self.cas_callback_url and not external_url:
+            raise ValueError(
+                "CAS authentication requires either 'cas_callback_url' or "
+                "'server_external_url' to be configured."
+            )
+        if external_url:
+            try:
+                validate_http_url(
+                    external_url,
+                    allowed_schemes=("http", "https"),
+                    allow_credentials=False,
+                    allow_query=False,
+                    allow_fragment=False,
+                    allow_port_zero=False,
+                    max_length=None,
+                )
+            except URLSecurityError:
+                raise ValueError(
+                    "server_external_url must be a valid HTTP(S) URL when used "
+                    "with CAS authentication."
+                ) from None
 
     @staticmethod
     def get_data_dir():
@@ -1264,6 +1316,28 @@ class Config(WorkerConfig, BaseSettings):
     def get_log_query_url(self) -> Optional[str]:
         """Return the explicitly configured Loki query endpoint."""
         return self.log_query_url
+
+    def use_trace_ingest_service(self) -> bool:
+        """Run a sibling HTTP receiver only where the gateway can route to it."""
+        return bool(
+            os.getenv("GPUSTACK_RUN_DIR")
+            and not self._is_worker()
+            and self.gateway_mode
+            in (GatewayModeEnum.embedded, GatewayModeEnum.incluster)
+            and self.get_trace_ingest_url()
+        )
+
+    def get_worker_trace_url(self) -> str:
+        """The embedded Worker normally bypasses the gateway's HTTP routes."""
+        if self.use_trace_ingest_service():
+            return f"http://127.0.0.1:{self.trace_ingest_port}"
+        if self.server_url and self.worker_trace_ingest_port:
+            # Only the internal HTTP service has a separate receiver port.
+            # HTTPS Workers must use the gateway for TLS termination.
+            url = httpx.URL(self.server_url)
+            if url.scheme == "http":
+                return str(url.copy_with(port=self.worker_trace_ingest_port))
+        return self.get_server_url()
 
     def get_trace_ingest_url(self) -> Optional[str]:
         """Return the platform OTLP/HTTP receiver used by authenticated Worker ingest."""

@@ -122,10 +122,11 @@ from gpustack.api.tenant import (
     TenantContext,
     assert_cluster_visible,
     assert_resource_visible,
+    cluster_scoped_system,
     tenant_list_conditions,
 )
 from gpustack.server.db import async_session
-from gpustack.server.bus import Event
+from gpustack.server.bus import Event, EventType, changed_scalar
 from gpustack.server.deps import (
     ListParamsDep,
     SessionDep,
@@ -302,6 +303,9 @@ async def get_models(
         fields["backend"] = backend
 
     if params.watch:
+        stream_kwargs = {}
+        if cluster_scoped_system(ctx):
+            stream_kwargs["event_filter"] = _worker_model_watch_event_filter
         return StreamingResponse(
             tenant_streaming(
                 Model,
@@ -310,6 +314,7 @@ async def get_models(
                 fuzzy_fields=fuzzy_fields,
                 filter_func=_make_model_watch_filter(categories, state),
                 event_transform=_add_watch_fingerprint,
+                **stream_kwargs,
             ),
             media_type="text/event-stream",
         )
@@ -400,9 +405,53 @@ def _with_fingerprint(public: ModelPublic) -> ModelPublic:
 ModelWriteResponse = Annotated[ModelPublic, AfterValidator(_with_fingerprint)]
 
 
+_MODEL_UI_ONLY_WATCH_FIELDS = frozenset(
+    {
+        "ready_replicas",
+        "state",
+        "state_message",
+        "role_status",
+        "degradations",
+        "has_stale_lora_instances",
+        "pd_revision_state",
+        "updated_at",
+    }
+)
+
+
+def _worker_model_watch_event_filter(event: Event) -> bool:
+    """Skip UI-only model status updates on worker watch streams.
+
+    Workers only consume model specification fields, creation, and deletion;
+    skipping controller-maintained status counter updates avoids fanning out
+    every deployment state transition to every worker watch connection.
+    """
+    if event.type != EventType.UPDATED:
+        return True
+    changed = event.changed_fields
+    if not changed:
+        return bool(event.changes_unknown)
+    for field, delta in changed.items():
+        if field in _MODEL_UI_ONLY_WATCH_FIELDS:
+            continue
+        if field == "stale" and isinstance(delta, tuple) and len(delta) == 2:
+            old_val = changed_scalar(delta[0])
+            new_val = changed_scalar(delta[1])
+            if not old_val and not new_val:
+                continue
+        return True
+    return False
+
+
+_worker_model_watch_event_filter._cacheable = True
+
+
 async def _add_watch_fingerprint(event: Event) -> None:
     if isinstance(event.data, ModelPublic):
         _with_fingerprint(event.data)
+
+
+_add_watch_fingerprint._cacheable = True
 
 
 def _check_configuration(request: Optional[Request], model: Model) -> None:
@@ -948,6 +997,57 @@ def _validate_gpu_selector_conflicts(effective: ModelSpecBase) -> None:
                 )
 
 
+async def _sglang_validation_template(session, model, family, owner, stopping_only):
+    """Use the same owner-scoped catalog as ordinary SGLang placement."""
+    if (
+        stopping_only
+        or family != BackendEnum.SGLANG
+        or model.roles
+        or is_image_or_video_model(model)
+    ):
+        return None
+
+    from gpustack.scheduler.evaluator import _load_launch_template
+
+    # A catalog read failure leaves the deployment's own command available.
+    # Scheduling retries the lookup before choosing a placement.
+    try:
+        return await _load_launch_template(session, model, owner_principal_id=owner)
+    except ValueError:
+        # The selected catalog entrypoint may not be tokenizable.
+        return None
+
+
+def _sglang_validation_view(
+    model: ModelSpecBase, role, template, pd_plan: Optional[PDDeploymentPlan]
+) -> Tuple[ModelSpecBase, List[str]]:
+    """Read the launch prefix without substituting an assumed allocation."""
+    from gpustack.utils.command import sglang_run_command_args
+    from gpustack.validation.pd.effective import role_parameter_rows
+
+    entrypoint = []
+    command, env = model.run_command, model.env
+    if role and pd_plan and (resolved := pd_plan.roles.get(role.name)):
+        # A bound role owns its command and must not inherit a newer catalog.
+        entrypoint = resolved.entrypoint
+        command, env = resolved.run_command, resolved.env
+        model = model.model_copy(
+            update={
+                "backend_version": resolved.backend_version,
+                "image_name": resolved.pull_reference,
+                "backend_parameters": role_parameter_rows(resolved.backend_parameters),
+            }
+        )
+        if resolved.image_source == "runner":
+            model._frozen_pd_runner_image = resolved.pull_reference
+    elif role:
+        entrypoint = getattr(model, "_frozen_pd_entrypoints", {}).get(role.name)
+    elif template is not None:
+        entrypoint = template.entrypoint_args
+        command, env = template.run_command, template.render_env
+    return model, [*(entrypoint or []), *sglang_run_command_args(command, env)]
+
+
 def _validate_sglang_smg_policy(
     model: ModelSpecBase,
     *,
@@ -955,6 +1055,8 @@ def _validate_sglang_smg_policy(
     backend_families=None,
     validation_warnings=None,
     stopping_only: bool = False,
+    launch_template=None,
+    pd_plan: Optional[PDDeploymentPlan] = None,
 ) -> None:
     from gpustack.utils.model_instance_workers import (
         validate_sglang_smg_policy,
@@ -982,9 +1084,16 @@ def _validate_sglang_smg_policy(
             validation = EngineValidation.for_model(effective)
             if is_image_or_video_model(effective):
                 validate_sglang_diffusion_version(effective, validation)
-            validate_sglang_dpa_version(
-                effective, backend_family=family, validation=validation
-            )
+            else:
+                view, command_prefix = _sglang_validation_view(
+                    effective, role, launch_template, pd_plan
+                )
+                validate_sglang_dpa_version(
+                    view,
+                    backend_family=family,
+                    validation=validation,
+                    command_prefix=command_prefix,
+                )
             if validation_warnings is not None:
                 validation_warnings.extend(
                     f"{role.name}: {msg}" if role else msg
@@ -1179,6 +1288,10 @@ async def validate_model_in(
 
     _validate_sglang_smg_policy(
         effective,
+        launch_template=await _sglang_validation_template(
+            session, effective, family, owner, stopping_only
+        ),
+        pd_plan=pd_plan,
         backend_family=family,
         backend_families=backend_families,
         validation_warnings=validation_warnings,
@@ -2583,29 +2696,97 @@ async def _models_to_export(
     return models
 
 
+async def _primary_routes_by_model_id(
+    session: AsyncSession,
+    models: List[Model],
+    routes: List[ModelRoute],
+) -> Dict[int, ModelRoute]:
+    """Map each model id in ``models`` to its live primary route among ``routes``.
+
+    LoRA child routes carry ``created_model_id`` too, and either the deployment
+    or its route may have been renamed since creation, so identity cannot rely
+    on ``route.name == model.name``. When a route has live targets pointing at
+    the creating model, a target with ``overridden_model_name`` unset identifies
+    the primary route (LoRA child targets set it to ``<base>:<lora>``). For
+    targetless rows, fall back to an exact name match or a name without ``:``.
+    When multiple primary routes exist, prefer the one still named after the
+    model, then the lowest id.
+    """
+    models_by_id = {model.id: model for model in models if model.id is not None}
+    if not models_by_id or not routes:
+        return {}
+    candidates = [
+        route
+        for route in routes
+        if route.deleted_at is None and route.created_model_id in models_by_id
+    ]
+    if not candidates:
+        return {}
+    route_ids = [route.id for route in candidates if route.id is not None]
+    targets_by_route_id: Dict[int, List[Tuple[Optional[int], Optional[str]]]] = {}
+    if route_ids:
+        result = await session.exec(
+            select(
+                ModelRouteTarget.route_id,
+                ModelRouteTarget.model_id,
+                ModelRouteTarget.overridden_model_name,
+            ).where(
+                ModelRouteTarget.route_id.in_(route_ids),
+                ModelRouteTarget.deleted_at.is_(None),
+            )
+        )
+        for route_id, model_id, overridden_model_name in result.all():
+            targets_by_route_id.setdefault(route_id, []).append(
+                (model_id, overridden_model_name)
+            )
+    primaries: Dict[int, ModelRoute] = {}
+    for route in sorted(
+        candidates,
+        key=lambda r: (
+            r.name != models_by_id[r.created_model_id].name,
+            r.id if r.id is not None else float("inf"),
+        ),
+    ):
+        model = models_by_id[route.created_model_id]
+        if model.id in primaries:
+            continue
+        own_targets = [
+            overridden
+            for target_model_id, overridden in targets_by_route_id.get(route.id, ())
+            if target_model_id == model.id
+        ]
+        if own_targets:
+            is_primary = any(overridden is None for overridden in own_targets)
+        else:
+            is_primary = route.name == model.name or ":" not in route.name
+        if is_primary:
+            primaries[model.id] = route
+    return primaries
+
+
+async def _primary_model_route(
+    session: AsyncSession, model: Model, own_routes: List[ModelRoute]
+) -> Optional[ModelRoute]:
+    """The deployment's live primary route among ``own_routes``, if any."""
+    return (await _primary_routes_by_model_id(session, [model], own_routes)).get(
+        model.id
+    )
+
+
 async def _route_backed_model_ids(
     session: AsyncSession, models: List[Model]
 ) -> Set[int]:
-    """Ids among ``models`` whose primary model route still exists.
-
-    LoRA child routes carry ``created_model_id`` too, so only the live route
-    named after the model counts: that is the one ``enable_model_route``
-    re-creates on import.
-    """
-    names_by_id = {model.id: model.name for model in models}
-    if not names_by_id:
+    """Ids among ``models`` whose primary model route still exists."""
+    model_ids = [model.id for model in models if model.id is not None]
+    if not model_ids:
         return set()
     result = await session.exec(
-        select(ModelRoute.created_model_id, ModelRoute.name).where(
-            ModelRoute.created_model_id.in_(list(names_by_id)),
+        select(ModelRoute).where(
+            ModelRoute.created_model_id.in_(model_ids),
             ModelRoute.deleted_at.is_(None),
         )
     )
-    return {
-        created_model_id
-        for created_model_id, name in result.all()
-        if names_by_id.get(created_model_id) == name
-    }
+    return set(await _primary_routes_by_model_id(session, models, list(result.all())))
 
 
 async def _cluster_names_by_id(
@@ -2744,7 +2925,7 @@ async def _overwrite_blockers(
                 "shutting down; wait for them to stop before overwriting"
             )
 
-    primary = next((route for route in own_routes if route.name == existing.name), None)
+    primary = await _primary_model_route(session, existing, own_routes)
     if model_in.enable_model_route:
         if primary is None:
             try:
@@ -2752,7 +2933,7 @@ async def _overwrite_blockers(
             except AlreadyExistsException as e:
                 blockers.append(e.message)
         # Keeping the route still reaps the children the document drops.
-        doomed = _dropped_lora_routes(own_routes, existing, model_in)
+        doomed = _dropped_lora_routes(own_routes, existing, model_in, primary=primary)
         detach_before = "removing the adapter(s)"
     else:
         # Disabling it drops every route this deployment owns.
@@ -2789,7 +2970,11 @@ def _pd_cluster_move_blocker(
 
 
 def _dropped_lora_routes(
-    own_routes: List[ModelRoute], existing: Model, model_in: ModelCreate
+    own_routes: List[ModelRoute],
+    existing: Model,
+    model_in: ModelCreate,
+    *,
+    primary: Optional[ModelRoute] = None,
 ) -> List[ModelRoute]:
     """The LoRA child routes :func:`cleanup_orphan_lora_routes` would reap once
     this entry is written: those whose adapter the new ``lora_list`` drops.
@@ -2803,7 +2988,12 @@ def _dropped_lora_routes(
         if entry.lora_name
     }
     return [
-        route for route in own_routes if ":" in route.name and route.name not in desired
+        route
+        for route in own_routes
+        if route is not primary
+        and (primary is None or primary.id is None or route.id != primary.id)
+        and ":" in route.name
+        and route.name not in desired
     ]
 
 
@@ -3048,9 +3238,12 @@ async def _plan_import(
             await _own_model_routes(session, existing) if existing is not None else []
         )
         if existing is not None:
+            has_primary_route = (
+                await _primary_model_route(session, existing, existing_routes)
+            ) is not None
             plan.current = deployment_entry(
                 existing,
-                any(route.name == existing.name for route in existing_routes),
+                has_primary_route,
                 clusters.names_by_id.get(existing.cluster_id),
             )
 
@@ -3321,7 +3514,7 @@ async def _persist_model_update(
     await _settle_pd_revision_state(session, existing, saved, stopped=True)
 
     own = await _own_model_routes(session, existing)
-    primary = next((route for route in own if route.name == existing.name), None)
+    primary = await _primary_model_route(session, existing, own)
     if not model_in.enable_model_route:
         # Safe because an overwrite only reaches a stopped deployment, so
         # nothing is being served through these.
@@ -3344,7 +3537,13 @@ async def _persist_model_update(
         )
     # Either way the new lora_list decides which child routes survive: a
     # rebuilt primary route can still have children left from the old one.
-    await cleanup_orphan_lora_routes(session, existing)
+    await cleanup_orphan_lora_routes(
+        session,
+        existing,
+        exclude_route_ids=(
+            {primary.id} if primary is not None and primary.id is not None else None
+        ),
+    )
     return existing
 
 

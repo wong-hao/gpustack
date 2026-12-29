@@ -45,6 +45,7 @@ from gpustack.utils.model_ports import (
 )
 from gpustack.schemas.port_reservations import WorkerPortAvailability
 from gpustack.server.worker_request import request_to_worker
+from gpustack.utils.url_security import create_worker_tcp_connector
 
 logger = logging.getLogger(__name__)
 
@@ -158,10 +159,17 @@ async def worker_port_snapshots(
     retiring_by_worker: Optional[Mapping[int, Set[int]]] = None,
 ) -> Dict[int, WorkerPortAvailability]:
     """Fetch each candidate Worker's advisory port state once per scheduling pass."""
-    semaphore = asyncio.Semaphore(8)
+    if not workers:
+        return {}
+    semaphore = asyncio.Semaphore(32)
     async with (
-        aiohttp.ClientSession(trust_env=True) as proxy_client,
-        aiohttp.ClientSession() as no_proxy_client,
+        aiohttp.ClientSession(
+            connector=create_worker_tcp_connector(force_close=True),
+            trust_env=True,
+        ) as proxy_client,
+        aiohttp.ClientSession(
+            connector=create_worker_tcp_connector(force_close=True),
+        ) as no_proxy_client,
     ):
 
         async def fetch(worker):

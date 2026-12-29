@@ -99,6 +99,7 @@ GPUStack は、設定用のさまざまな環境変数をサポートします�
 | 変数 | 説明 | デフォルト | 適用先 |
 | ----------------------------------- | ---------------------------- | ------- | ---------- |
 | `GPUSTACK_SERVER_CACHE_TTL_SECONDS` | サーバーキャッシュの TTL（秒）。 | `600`   | サーバー |
+| `GPUSTACK_AUTH_CACHE_TTL_SECONDS`   | シングルノードサーバーでコミット後に無効化される認証キャッシュ（`UserService.get_by_id`、`APIKeyService.get_by_access_key`）の TTL（秒）。マルチレプリカ構成では引き続き `GPUSTACK_SERVER_CACHE_TTL_SECONDS` を使用します。ORM フックを経由せずにデータベースの認証情報を直接編集した場合、シングルノードではこの TTL（デフォルト 1 時間）まで反映が遅れることがあります。 | `3600`  | サーバー |
 
 ### 認証とセキュリティ { #authentication-security }
 
@@ -149,6 +150,8 @@ TLS バージョンの設定は `GPUSTACK_GATEWAY_MIRROR_INGRESS_NAME` で
 | `GPUSTACK_TRACE_OTLP_ENDPOINT` | トレースのエクスポート先となる外部の OTLP/gRPC `host:port`。設定すると、デフォルトの組み込み Tempo レシーバーに代わって使用されます。 | — | サーバー & ワーカー |
 | `GPUSTACK_TRACE_ADVERTISE_ENDPOINT` | 新しく生成するワーカー登録コマンドに含める外部 OTLP/gRPC レシーバーの `host:port`。組み込み Tempo を使用する場合など、サーバーのトレース取り込み API が有効なときは、GPUStack はこの設定を無視します。 | — | サーバー |
 | `GPUSTACK_TRACE_QUERY_URL` | デプロイの詳細画面でトレースを検索するための Tempo の HTTP(S) ベース URL。 | — | サーバー |
+| `GPUSTACK_TRACE_INGEST_PORT` | 認証済み Worker のトレースを受け取る trace-ingest の内部 HTTP ポート。外部への公開は不要です。 | `30082` | サーバー |
+| `GPUSTACK_WORKER_TRACE_INGEST_PORT` | Worker のトレース送信先の Server ポート。同じリリースで組み込み Tempo と既定の Server URL を使う場合、Helm が設定します。 この設定は HTTP にのみ適用されます。HTTPS では設定されたゲートウェイ URL を使います。 | — | Worker |
 | `GPUSTACK_LOG_OTLP_ENDPOINT` | OTLP/HTTP の完全なログ取り込み URL。例は `http://<collector-host>:4318/v1/logs` です。設定すると構造化ログのエクスポートが有効になります。 | — | サーバー & ワーカー |
 | `GPUSTACK_LOG_QUERY_URL` | `GET /v2/system/logs` およびアシスタント/MCP の `query_system_logs` ツールでエクスポート済みプラットフォームログを検索するための Loki の HTTP(S) ベース URL。[システムヘルスとエクスポートログの検索](user-guide/observability.md#system-health-and-exported-log-queries)を参照してください。 | — | サーバー |
 | `GPUSTACK_LOG_QUERY_AUTHORIZATION` | HTTPS の Loki ログ検索に使用する `Authorization` ヘッダー値。`GPUSTACK_LOG_QUERY_URL` に `https://` を使用している必要があります。 | — | サーバー |
@@ -304,7 +307,6 @@ TLS バージョンの設定は `GPUSTACK_GATEWAY_MIRROR_INGRESS_NAME` で
 | `PYPI_PACKAGES_INSTALL`                                   | モデル提供環境またはベンチマークコンテナーの起動前に追加でインストールする PyPI パッケージ。複数は空白区切りで指定します。利用可能なら `uv pip install`、なければ `pip install` を使用します。ベンチマークで使用する場合は、ベンチマークの `env` フィールドで設定します（例：`transformers` のアップグレードやトークナイザー依存パッケージのインストール）。 | （空） | モデル & ベンチマーク |
 | `GPUSTACK_MODEL_RAM_CLAIM`                                | ユーザーが申告するモデルの RAM 要件（バイト）。スケジューラーの容量計画に使用します。 | （空） | モデル |
 | `GPUSTACK_MODEL_VRAM_CLAIM`                               | ユーザーが申告するモデルの VRAM 要件（バイト）。スケジューラーの容量計画に使用します。 | （空） | モデル |
-| `GPUSTACK_APPLY_QWEN3_RERANKER_TEMPLATES`                 | リクエスト本文に Qwen3 リランカーのテンプレートを適用します。https://huggingface.co/Qwen/Qwen3-Reranker-0.6B の手順を参照。 | （空） | モデル |
 | `GPUSTACK_SKIP_MODEL_EVALUATION`                          | デプロイのトップレベルの `env` に `1` などの空でない値を設定すると、モデルのメタデータ評価でエラーが発生してもプレビューを続行します。カタログのモデル仕様でこの値を既定値として指定できます。プレビューでは引き続き入力を検証し、可能な場合はリソースを見積もります。PD ではアクセラレータ種別の事前確認を省略し、検証ポリシーが未設定の場合に限り P/D ペアのチェックも省略します。実際のスケジューリングと起動時のチェックは引き続き行います。 | （空） | モデル |
 | `GPUSTACK_MANUAL_DP` | GPUStack 2.3.1 より後に追加。`1` に設定すると、新しい vLLM MP バージョンでも複数の独立したデプロイメントで DP を手動構成できます。 | `0` | モデル |
 | `GPUSTACK_SKIP_GPU_COUNT_CHECK`                           | 手動選択した GPU 数と並列処理の world size（tp×pp×dp）の一致チェックを省略します。GPU を手動選択した場合のみ有効で、自動スケジューリングには影響しません。並列パラメーターと選択 GPU 数を意図的に変える単一ノードの手動デプロイに使用します。 | （空） | モデル |

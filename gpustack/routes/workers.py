@@ -12,8 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, selectinload
 from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Query, Response, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse, RedirectResponse
-from pydantic import StringConstraints
+from pydantic import StringConstraints, ValidationError
 
 from gpustack import envs
 from gpustack.api.streaming import tenant_streaming
@@ -65,7 +66,8 @@ from gpustack.schemas.workers import (
 )
 from gpustack.policies.base import Allocated
 from gpustack.policies.resource_view import compute_allocatable, gpu_vram_usage
-from gpustack.server.bus import Event, EventType, event_field
+from gpustack.server.bus import WORKER_STATUS_TOPIC, Event, EventType, event_field
+from gpustack.server.cache import is_distributed_cache_enabled
 from gpustack.server.worker_allocated_cache import (
     get_worker_allocated,
     get_workers_allocated,
@@ -99,6 +101,11 @@ from gpustack.cloud_providers.common import key_bytes_to_openssh_pem
 from gpustack.utils.grafana import resolve_grafana_base_url
 from gpustack.utils.labels import LabelFilter
 from gpustack.utils.network import is_heartbeat_offline
+from gpustack.utils.url_security import (
+    URLSecurityError,
+    validate_host_address,
+    validate_port,
+)
 
 router = APIRouter()
 system_name_prefix = "system/worker"
@@ -320,6 +327,8 @@ async def get_workers(
                 fuzzy_fields=fuzzy_fields,
                 filter_func=watch_filter,
                 event_transform=event_transform,
+                extra_topics=(WORKER_STATUS_TOPIC,),
+                use_cache=not is_distributed_cache_enabled(),
             ),
             media_type="text/event-stream",
         )
@@ -1044,9 +1053,66 @@ async def _load_registration_candidate_workers(
     )
 
 
+def _validate_worker_network_fields(
+    worker_in: WorkerStatusStored,
+    *,
+    partial: bool = False,
+) -> None:
+    """Validate worker-reported network addresses and ports at API ingress."""
+    fields_set = worker_in.model_fields_set
+    try:
+        if not partial or "ip" in fields_set:
+            validate_host_address(
+                worker_in.ip,
+                field_name="ip",
+                block_metadata=True,
+                block_private=False,
+                block_loopback=True,
+                block_unspecified=True,
+                block_multicast=True,
+            )
+        if not partial or "advertise_address" in fields_set:
+            if worker_in.advertise_address == "":
+                worker_in.advertise_address = None
+            elif worker_in.advertise_address is not None:
+                validate_host_address(
+                    worker_in.advertise_address,
+                    field_name="advertise_address",
+                    block_metadata=True,
+                    block_private=False,
+                    block_loopback=True,
+                    block_unspecified=True,
+                    block_multicast=True,
+                )
+        if not partial or "port" in fields_set:
+            validate_port(worker_in.port, field_name="port")
+        if (
+            not partial or "metrics_port" in fields_set
+        ) and worker_in.metrics_port is not None:
+            validate_port(
+                worker_in.metrics_port,
+                field_name="metrics_port",
+                allow_disabled_sentinel=True,
+            )
+    except URLSecurityError as e:
+        raise InvalidException(message=str(e)) from None
+
+
+def _validate_worker_status(worker_in: WorkerStatusStored) -> None:
+    """Reject a null status at API ingress.
+
+    The scheduler reads the status of every candidate worker. The schema has to
+    keep allowing null, because it is also used to read stored workers.
+    """
+    if worker_in.status is None:
+        raise InvalidException(message="status must not be null")
+
+
 @router.post("", response_model=WorkerRegistrationPublic)
 async def create_worker(user: CurrentUserDep, worker_in: WorkerCreate):
     cluster_id = _resolve_create_worker_cluster_id(user, worker_in)
+    _validate_worker_network_fields(worker_in)
+    _validate_worker_status(worker_in)
     async with create_worker_semaphore:
         # End discovery before locking the Worker so MySQL repeatable reads
         # include assignments committed before that lock was acquired.
@@ -1118,11 +1184,16 @@ async def create_worker(user: CurrentUserDep, worker_in: WorkerCreate):
                 else None
             )
             existing_api_key = _existing_api_key(existing_principal)
+            hashed_secret_key = (
+                await asyncio.to_thread(get_secret_hash, secret_key)
+                if existing_api_key is None
+                else None
+            )
             to_create_apikey = (
                 ApiKey(
                     name=f'{system_name_prefix}-{hashed_suffix}',
                     access_key=access_key,
-                    hashed_secret_key=get_secret_hash(secret_key),
+                    hashed_secret_key=hashed_secret_key,
                     secret_key_digest=new_secret_key_digest(
                         secret_key=secret_key, is_custom=False, access_key=access_key
                     ),
@@ -1250,13 +1321,24 @@ async def delete_worker(
                 )
 
 
+async def _parse_worker_status(request: Request) -> WorkerStatusStored:
+    """Validate worker status directly from JSON bytes via pydantic-core."""
+    body = await request.body()
+    try:
+        return WorkerStatusStored.model_validate_json(body)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from None
+
+
 async def create_worker_status(
     user: CurrentUserDep,
-    input: WorkerStatusStored,
+    input: WorkerStatusStored = Depends(_parse_worker_status),
     include_identity: bool = False,
 ):
     if user.worker is None:
         raise ForbiddenException(message="Failed to find related worker")
+    _validate_worker_network_fields(input, partial=True)
+    _validate_worker_status(input)
 
     heartbeat_time = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     # Buffer the typed attribute values for the set fields (mirroring

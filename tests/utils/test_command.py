@@ -319,6 +319,26 @@ def test_safe_split_placeholder_collision():
 
 
 @pytest.mark.parametrize(
+    'expr,expected',
+    [
+        (r'--c={\"a\":\"b\"}', ['--c={"a":"b"}']),
+        (r'"--c={\"a\": \"b c\"}"', ['--c={"a": "b c"}']),
+        (r'"--c=[\"x\", \"y z\"]"', ['--c=["x", "y z"]']),
+        (r'"--c={\"a\": {\"b\": \"c\"}}"', ['--c={"a": {"b": "c"}}']),
+        (r'"--c={\"a\": [1, 2]}"', ['--c={"a": [1, 2]}']),
+        (r'--c={"a": "say \"hi\""}', [r'--c={"a": "say \"hi\""}']),
+        (
+            r'"--c={\"a\": \"b c\"}" --hf-overrides={"k": "v w"}',
+            ['--c={"a": "b c"}', '--hf-overrides={"k": "v w"}'],
+        ),
+        (r"--c='{\"a\": \"b\"}'", [r'--c={\"a\": \"b\"}']),
+    ],
+)
+def test_safe_split_preserves_shell_escaped_json(expr, expected):
+    assert safe_split(expr) == expected
+
+
+@pytest.mark.parametrize(
     'token,expected',
     [
         ('--foo', True),
@@ -677,6 +697,68 @@ class TestSanitizeArgs:
             None,
             "mp",
         ),
+        (
+            "uppercase custom suffix at the cut",
+            None,
+            "0.18.0-CUSTOM",
+            None,
+            "mp",
+        ),
+        (
+            "custom CUDA build tag below the cut",
+            None,
+            "0.17.0-cu128-custom",
+            None,
+            "ray",
+        ),
+        (
+            "custom CUDA build tag at the cut",
+            None,
+            "0.18.0-cu128-custom",
+            None,
+            "mp",
+        ),
+        (
+            "non-suffix custom substring on runner image",
+            None,
+            "0.18.0-custom-runner",
+            None,
+            "ray",
+        ),
+        (
+            "runner image, underscore alias asks for mp",
+            ["--distributed_executor_backend=mp"],
+            "0.18.0",
+            None,
+            "mp",
+        ),
+        (
+            "pinned image, underscore alias asks for ray",
+            ["--distributed_executor_backend=ray"],
+            None,
+            "vllm/vllm-openai:nightly",
+            "ray",
+        ),
+        (
+            "last explicit executor wins when overriding ray with mp",
+            [
+                "--distributed-executor-backend=ray",
+                "--distributed-executor-backend=mp",
+            ],
+            "0.18.0",
+            None,
+            "mp",
+        ),
+        (
+            "last explicit executor wins when overriding mp with ray",
+            [
+                "--distributed-executor-backend=mp",
+                "--distributed_executor_backend=ray",
+            ],
+            None,
+            "vllm/vllm-openai:nightly",
+            "ray",
+        ),
     ],
 )
 def test_resolve_executor_backend(
@@ -684,6 +766,14 @@ def test_resolve_executor_backend(
 ):
     actual = resolve_executor_backend(backend_parameters, backend_version, image_name)
     assert actual == expected, f"case {case_name}: expected {expected}, got {actual}"
+
+
+def test_resolve_executor_backend_tokenized_preserves_quoted_values():
+    argv = [
+        "--distributed_executor_backend=mp",
+        "--served-model-name=demo --distributed_executor_backend=ray",
+    ]
+    assert resolve_executor_backend(argv, "0.18.0", None, tokenized=True) == "mp"
 
 
 def test_find_last_parameter_reads_an_argv_the_way_argparse_does():

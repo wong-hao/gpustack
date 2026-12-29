@@ -42,13 +42,18 @@ from gpustack.schemas.models import (
 from gpustack.utils.command import (
     backend_version_in_range,
     find_bool_parameter,
+    find_last_parameter,
     find_parameter,
     extend_args_no_exist,
     engine_version_schedules_by_priority,
     extend_sglang_priority_scheduling_arguments,
+    has_sglang_diffusion_parallelism,
     request_priority_injection_enabled,
+    sglang_command_parallelism,
+    sglang_run_command_args,
 )
 from gpustack.utils.envs import sanitize_env
+from gpustack.utils.inference_backend import versioned_run_command
 from gpustack.utils.runtime import set_container_rdma
 from gpustack.utils.sglang_port_layout import (
     SGLANG_SMG_METRICS_BAND,
@@ -68,6 +73,7 @@ from gpustack.worker.backends.base import (
 
 from gpustack.validation.scheduler import EngineValidation
 from gpustack.utils.model_instance_workers import (
+    explicit_sglang_runner,
     sglang_algorithm_name,
     get_model_instance_workloads,
     is_native_sglang_version,
@@ -347,22 +353,15 @@ class SGLangServer(InferenceServer):
         if not image:
             raise ValueError("Can't find compatible SGLang image")
 
-        validation = EngineValidation.for_launch(self._model_instance)
-        validate_sglang_dpa_version(
-            self._model,
-            backend_family=self._backend_family,
-            validation=validation,
-            distributed=deployment_metadata.distributed,
-        )
-        for message in validation.warnings:
-            logger.warning("Instance %s: %s", self._model_instance.name, message)
-
         if managed:
+            dependencies = self._resolved_image_dependencies
+            if dependencies is None and (runner := explicit_sglang_runner(self._model)):
+                dependencies = runner.dependencies
             self._smg_router_version = resolve_sglang_smg_router_version(
-                self._resolved_image_dependencies,
+                dependencies,
                 native_if_unprobed=uses_native_sglang_router(self._model),
             )
-            if self._resolved_image_dependencies is None:
+            if dependencies is None:
                 logger.warning(
                     "No dependency metadata for SGLang image %s; attempting "
                     "managed SMG startup assuming %s compatibility",
@@ -395,6 +394,19 @@ class SGLangServer(InferenceServer):
                 entrypoint=command,
                 env=env,
             )
+
+            # Check inferred TP and any launch template arguments in their
+            # final override order without splitting argv again.
+            validation = EngineValidation.for_launch(self._model_instance)
+            validate_sglang_dpa_version(
+                self._model,
+                backend_family=self._backend_family,
+                validation=validation,
+                distributed=deployment_metadata.distributed,
+                launch_args=[*(command or []), *command_args],
+            )
+            for message in validation.warnings:
+                logger.warning("Instance %s: %s", self._model_instance.name, message)
 
         self._record_injected_parameters(injected, env)
 
@@ -630,6 +642,26 @@ class SGLangServer(InferenceServer):
 
         return env
 
+    def _uses_local_tp_template(self) -> bool:
+        """Distinguish Worker-local TP from an equally sized literal TP."""
+        command = self._model.run_command
+        if not command:
+            command, _ = versioned_run_command(
+                self.inference_backend,
+                self._model.backend_version,
+                family_backend=self._uses_backend_family(),
+            )
+        if not command or "{{" not in command:
+            return False
+        variables = {**self._family_backend_env(), **(self._model.env or {})}
+        # An env placeholder can supply the local TP value or the whole flag.
+        tp = find_last_parameter(
+            sglang_run_command_args(command, variables),
+            ["tp", "tp-size", "tensor-parallel-size"],
+            tokenized=True,
+        )
+        return tp == "{{gpu_count}}"
+
     def _build_command_args(
         self,
         port: int,
@@ -660,7 +692,16 @@ class SGLangServer(InferenceServer):
 
         # Add auto parallelism arguments if needed
         auto_parallelism_arguments = get_auto_parallelism_arguments(
-            self._model.backend_parameters, self._model_instance, is_distributed
+            self._model.backend_parameters,
+            self._model_instance,
+            is_distributed,
+            launch_args=[*(entrypoint or []), *arguments],
+            local_tp_template=(
+                is_distributed
+                and not uses_default_command
+                and not getattr(self._model_instance, "role", None)
+                and self._uses_local_tp_template()
+            ),
         )
         arguments.extend(auto_parallelism_arguments)
 
@@ -873,7 +914,11 @@ class SGLangServer(InferenceServer):
 
         # Add auto parallelism arguments if needed
         auto_parallelism_arguments = get_auto_parallelism_arguments(
-            self._model.backend_parameters, self._model_instance, False
+            self._model.backend_parameters,
+            self._model_instance,
+            False,
+            launch_args=[*(entrypoint or []), *arguments],
+            is_diffusion=True,
         )
         arguments.extend(auto_parallelism_arguments)
 
@@ -1169,10 +1214,20 @@ def get_auto_parallelism_arguments(
     backend_parameters: List[str],
     model_instance: ModelInstance,
     is_distributed: bool,
+    *,
+    launch_args: Optional[List[str]] = None,
+    local_tp_template: bool = False,
+    is_diffusion: bool = False,
 ) -> List[str]:
     """
     Get auto parallelism arguments for SGLang based on GPU configuration.
     """
+    if is_diffusion:
+        if has_sglang_diffusion_parallelism(launch_args or (), backend_parameters):
+            return []
+        gpu_count = len(model_instance.gpu_indexes or [])
+        return ["--tp-size", str(gpu_count)] if gpu_count > 1 else []
+
     arguments = []
 
     parallelism = find_parameter(
@@ -1192,9 +1247,22 @@ def get_auto_parallelism_arguments(
     if parallelism is not None:
         return []
 
+    # A command declaring only DPA still needs TP inferred from the allocation.
+    declared = {}
+    if launch_args and not getattr(model_instance, "role", None):
+        declared = sglang_command_parallelism(launch_args, backend_parameters)
     if is_distributed:
-        # distributed across multiple workers
         tp, pp = cal_distributed_parallelism_arguments(model_instance)
+        # A template using {{gpu_count}} names only the local TP group.
+        # Preserve the inferred stages across nodes for that layout.
+        if declared == {"tp-size": tp} or (
+            local_tp_template
+            and declared == {"tp-size": tp, "pp-size": 1}
+            and pp == 1 + len(model_instance.distributed_servers.subordinate_workers)
+        ):
+            return ["--pp-size", str(pp)]
+        if declared:
+            return []
         return [
             "--tp-size",
             str(tp),
@@ -1202,11 +1270,9 @@ def get_auto_parallelism_arguments(
             str(pp),
         ]
 
-    # Check if tensor parallelism is already specified
-    if model_instance.gpu_indexes and len(model_instance.gpu_indexes) > 1:
-        gpu_count = len(model_instance.gpu_indexes)
-        if gpu_count > 1:
-            arguments.extend(["--tp-size", str(gpu_count)])
+    gpu_count = len(model_instance.gpu_indexes or [])
+    if not declared and gpu_count > 1:
+        arguments.extend(["--tp-size", str(gpu_count)])
 
     return arguments
 

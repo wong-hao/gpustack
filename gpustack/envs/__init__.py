@@ -254,8 +254,9 @@ GATEWAY_AUTH_MAX_CR_BYTES = int(
 
 # Server Cache
 SERVER_CACHE_TTL_SECONDS = int(os.getenv("GPUSTACK_SERVER_CACHE_TTL_SECONDS", 600))
+AUTH_CACHE_TTL_SECONDS = int(os.getenv("GPUSTACK_AUTH_CACHE_TTL_SECONDS", 3600))
 SERVER_CACHE_LOCKS_MAX_SIZE = int(
-    os.getenv("GPUSTACK_SERVER_CACHE_LOCKS_MAX_SIZE", 10000)
+    os.getenv("GPUSTACK_SERVER_CACHE_LOCKS_MAX_SIZE", 60000)
 )
 
 # Server event bus queue capacity. Configurable via env so large clusters can tune the buffer.

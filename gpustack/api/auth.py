@@ -1,10 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 import hmac
 import ipaddress
 import logging
+from pathlib import Path
 from fastapi import Depends, Request, WebSocket
 from starlette.datastructures import Headers
 from starlette.types import Scope
@@ -46,19 +47,27 @@ from gpustack.schemas.principals import Principal, PrincipalType
 from gpustack.security import (
     JWTManager,
     LEGACY_TOKEN_ACCESS_KEY,
+    LOCAL_ADMIN_JWT_PURPOSE,
     is_legacy_token_access_key,
     is_valid_format,
     new_secret_key_digest,
     parse_hyphen_uuid,
+    parse_session_jwt_claims,
     secret_key_digest_usable,
     session_revocation_key,
     verify_hashed_secret,
     verify_secret_key_digest,
     get_key_pair,
 )
-from gpustack.server.cache import delete_cache_by_key
+from gpustack.server.cache import delete_cache_by_key, get_cache_by_key_sync
 from gpustack.server.passwords import verify_password
 from gpustack.server.services import APIKeyService, RevokedSessionService, UserService
+from gpustack.server.trace_db import (
+    DB_ERRORS,
+    database_error,
+    in_trace_upload,
+    read_trace_db,
+)
 from gpustack.extension import Plugin, PluginContext, plugin_needs_instantiation
 from gpustack.websocket_proxy.authenticator import (
     Authenticator as WebsocketAuthenticator,
@@ -285,13 +294,19 @@ async def get_current_user(
     # non-``Depends`` parameter (e.g. ``session``) -- FastAPI would try to
     # build a Pydantic field for it and fail route registration. Callers that
     # already hold a session should call ``authenticate_request`` directly.
-    return await authenticate_request(
+    authenticate = partial(
+        authenticate_request,
         request,
         basic_credentials=basic_credentials,
         bearer_token=bearer_token,
         x_api_key=x_api_key,
         cookie_token=cookie_token,
     )
+    # Direct Worker uploads can miss the API's credential cache. The dedicated
+    # receiver already resolved this identity before entering this dependency.
+    if in_trace_upload() and not hasattr(request.state, "user"):
+        return await read_trace_db("worker_auth", authenticate)
+    return await authenticate()
 
 
 async def authenticate_request(
@@ -540,17 +555,31 @@ async def _run_authenticated_hooks(
                 _mark_policy_rejection(e)
                 raise
             logger.warning(
-                "on_authenticated hook of plugin %s raised %r on an "
+                "on_authenticated hook of plugin %s raised HTTP %s on an "
                 "already-failed auth; keeping the original error",
                 name,
-                e,
+                e.status_code,
             )
-        except Exception:
-            logger.exception("on_authenticated hook of plugin %s crashed", name)
-            if error is None:
-                raise InternalServerErrorException(
+        except Exception as exc:
+            # Plugin exceptions may contain SQL parameters or credentials.
+            if in_trace_upload() and isinstance(exc, DB_ERRORS):
+                failure = database_error("worker_auth", exc)
+            else:
+                tb = exc.__traceback__
+                while tb.tb_next is not None:
+                    tb = tb.tb_next
+                logger.error(
+                    "on_authenticated hook of plugin %s crashed (%s) at %s:%d",
+                    name,
+                    type(exc).__name__,
+                    Path(tb.tb_frame.f_code.co_filename).name,
+                    tb.tb_lineno,
+                )
+                failure = InternalServerErrorException(
                     message="Authentication policy hook failed"
                 )
+            if error is None:
+                raise failure from None
 
 
 async def get_admin_user(
@@ -693,26 +722,49 @@ def get_access_token(
         raise credentials_exception()
 
 
+def _is_matching_user_principal(user: Optional[User], username: str) -> bool:
+    return (
+        user is not None
+        and user.kind == PrincipalType.USER
+        and user.deleted_at is None
+        and user.name == username
+    )
+
+
 async def get_user_from_jwt_token(
     session: Optional[AsyncSession], jwt_manager: JWTManager, access_token: str
 ) -> Optional[User]:
     try:
         payload = jwt_manager.decode_jwt_token(access_token)
-        username = payload.get("sub")
     except Exception:
         logger.debug("Failed to decode JWT token")
         return None
 
-    if username is None:
+    parsed = parse_session_jwt_claims(payload)
+    if parsed is None:
         return None
+    username, uid, purpose = parsed
 
     revocation_key = session_revocation_key(payload, access_token)
     try:
         if await RevokedSessionService(session).is_revoked(revocation_key):
             return None
-        user = await UserService(session).get_by_username(username)
+        user_service = UserService(session)
+        if purpose == LOCAL_ADMIN_JWT_PURPOSE:
+            user = await user_service.get_by_username(username)
+            if (
+                not _is_matching_user_principal(user, username)
+                or not user.is_admin
+                or (uid is not None and user.id != uid)
+            ):
+                return None
+            return user
+        user = await user_service.get_by_id(uid)
     except Exception as e:
         raise InternalServerErrorException(message=f"Failed to get user: {e}")
+
+    if not _is_matching_user_principal(user, username):
+        return None
 
     return user
 
@@ -865,15 +917,28 @@ async def _verify_secret_against_key(api_key: ApiKey, plaintexts: List[str]) -> 
     return False
 
 
+async def verify_api_key(api_key: ApiKey, plaintexts: List[str]) -> bool:
+    """Check a live key against the credential presentations allowed by its caller."""
+    if api_key.expires_at is not None and api_key.expires_at <= datetime.now(
+        timezone.utc
+    ):
+        return False
+    return await _verify_secret_against_key(api_key, plaintexts)
+
+
 async def _get_api_token_candidates(
     session: Optional[AsyncSession], access_key: str
 ) -> List[ApiKey]:
     """An exact key owns its credential; legacy markers are independent candidates."""
-    service = APIKeyService(session)
     if access_key and parse_hyphen_uuid(access_key) is None:
-        api_key = await service.get_by_access_key(access_key)
+        cached_key = get_cache_by_key_sync(APIKeyService.get_by_access_key, access_key)
+        if cached_key is not None:
+            return [cached_key]
+        api_key = await APIKeyService(session).get_by_access_key(access_key)
         if api_key is not None:
             return [api_key]
+
+    service = APIKeyService(session)
 
     # Both representations can coexist, so a lookup hit alone cannot choose
     # which deployment-token row owns the presented secret.
@@ -904,11 +969,6 @@ async def get_user_from_api_token(
             await session.rollback()
 
         for api_key in candidates:
-            if api_key.expires_at is not None and api_key.expires_at <= datetime.now(
-                timezone.utc
-            ):
-                continue
-
             # Deployment-token rows can hash the UUID-wrapped secret or the
             # whole configured token. Standard-shaped tokens reaching this
             # fallback need one argon2 verify per row, against the whole string.
@@ -921,10 +981,14 @@ async def get_user_from_api_token(
                 elif token != secret_key:
                     plaintexts.append(token)
 
-            if await _verify_secret_against_key(api_key, plaintexts):
-                user: Optional[User] = await UserService(session).get_by_id(
-                    user_id=api_key.user_id,
+            if await verify_api_key(api_key, plaintexts):
+                user: Optional[User] = get_cache_by_key_sync(
+                    UserService.get_by_id, api_key.user_id
                 )
+                if user is None:
+                    user = await UserService(session).get_by_id(
+                        user_id=api_key.user_id,
+                    )
                 if user is None:
                     return None, None
                 return user, api_key
@@ -1112,7 +1176,7 @@ def get_scopes(
     return [PermissionScope.ALL]
 
 
-def inference_scope(
+async def inference_scope(
     request: Request, _current_user: Annotated[User, Depends(get_current_user)]
 ):
     scopes = get_scopes(request, _current_user)
@@ -1122,7 +1186,7 @@ def inference_scope(
         )
 
 
-def management_scope(
+async def management_scope(
     request: Request, _current_user: Annotated[User, Depends(get_current_user)]
 ):
     scopes = get_scopes(request, _current_user)

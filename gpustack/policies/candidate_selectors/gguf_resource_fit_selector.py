@@ -15,6 +15,7 @@ from gpustack.policies.event_recorder.recorder import (
 from gpustack.policies.utils import (
     ListMessageBuilder,
     get_vram_claim_from_model_env,
+    should_skip_gpu_count_check,
 )
 from gpustack.scheduler.calculator import (
     GPUOffloadEnum,
@@ -31,21 +32,32 @@ from gpustack.policies.base import (
 from gpustack.policies.candidate_selectors.base_candidate_selector import (
     ScheduleCandidatesSelector,
 )
+from gpustack.policies.candidate_selectors.vllm_resource_fit_selector import (
+    VLLMResourceFitSelector,
+)
 from gpustack.schemas.models import (
+    BackendEnum,
     ModelInstance,
     ComputedResourceClaim,
     Model,
     ModelInstanceSubordinateWorker,
     is_image_model,
+    is_omni_model,
     get_backend,
     require_backend_family,
 )
 from gpustack.schemas.workers import Worker
 from gpustack.utils.command import GGUF_GPU_LAYER_ALIASES, find_last_parameter
 from gpustack.utils.convert import safe_int
-from gpustack.utils.gpu import parse_gpu_id, group_gpu_ids_by_worker
+from gpustack.utils.gpu import (
+    copy_worker_with_gpu_devices,
+    parse_gpu_id,
+    group_gpu_ids_by_worker,
+)
 from gpustack.utils.inference_backend import ScopedBackendFamilies
 from gpustack.utils.unit import byte_to_gib
+from gpustack.utils.vllm_topology import vllm_lb_mode
+from gpustack.validation.scheduler import EngineCompatibilityError
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +93,48 @@ EVENT_ACTION_DISTRIBUTED_DEPLOYMENT = "Distributed Deployment"
 EVENT_ACTION_SINGLE_WORKER_PARTIAL_OFFLOADING = "Single-Worker Partial Offloading"
 EVENT_ACTION_CPU_OFFLOADING = "CPU Offloading"
 EVENT_ACTION_PRE_CHECK = "Pre-Check"
+
+
+async def vllm_gguf_pool_width(model: Model, family: str) -> Optional[int]:
+    """Resolve an ordinary vLLM replica within a single Worker's GGUF pool."""
+    selector = model.gpu_selector
+    if (
+        family != BackendEnum.VLLM
+        or not selector
+        or not selector.gpu_ids
+        or model.roles
+        or model.disaggregation
+        or getattr(model, "_frozen_pd_mode", None)
+        or is_omni_model(model, backend_family=family)
+        or vllm_lb_mode(model.backend_parameters) != "internal"
+        or find_last_parameter(
+            model.backend_parameters, ["ts", "tensor-split", "tensor_split"]
+        )
+        or len(group_gpu_ids_by_worker(selector.gpu_ids)) != 1
+    ):
+        return None
+    pinned = selector.gpus_per_replica
+    if pinned is not None and pinned < 0:
+        raise ValueError("gpus_per_replica must be positive.")
+    if should_skip_gpu_count_check(model, backend_family=family):
+        return pinned or None
+
+    from gpustack.scheduler.evaluator import vllm_version_placement_model
+
+    placement = await vllm_version_placement_model(
+        None, model, family, cached_catalog=True
+    )
+    world_size, _ = VLLMResourceFitSelector.get_world_size_from_backend_parameters(
+        placement
+    )
+    # A saved width can outlive the launch command that determined it.
+    if pinned and world_size and pinned < world_size:
+        raise EngineCompatibilityError(
+            f"gpus_per_replica={pinned} is too small for the vLLM launch, "
+            f"which requires {world_size} GPUs per replica. Increase "
+            "gpus_per_replica or reduce the parallelism settings."
+        )
+    return pinned or world_size
 
 
 class GGUFResourceFitSelector(ScheduleCandidatesSelector):
@@ -464,6 +518,31 @@ class GGUFResourceFitSelector(ScheduleCandidatesSelector):
     def get_messages(self) -> List[str]:
         return self._messages
 
+    def _vllm_replica_workers(self, workers: List[Worker], width: int) -> List[Worker]:
+        """Pass just one replica's devices to the exact-set GGUF estimator."""
+        allowed = set(self._model.gpu_selector.gpu_ids)
+        for worker in workers:
+            devices = [
+                gpu
+                for gpu in worker.status.gpu_devices or []
+                if f"{worker.name}:{gpu.type}:{gpu.index}" in allowed
+            ]
+            if len(devices) < width:
+                continue
+            vram = self._resource_view.allocatable(worker).vram
+            if len(devices) > width:
+                devices.sort(key=lambda gpu: vram.get(gpu.index, 0), reverse=True)
+            selected = devices[:width]
+            self._selected_gpu_ids = [
+                f"{worker.name}:{gpu.type}:{gpu.index}" for gpu in selected
+            ]
+            self._selected_gpu_ids_by_worker = {worker.name: self._selected_gpu_ids}
+            return [copy_worker_with_gpu_devices(worker, selected)]
+        self._messages.append(
+            f"The selected GPU pool cannot provide {width} GPUs per vLLM replica."
+        )
+        return []
+
     async def select_candidates(
         self, workers: List[Worker]
     ) -> List[ModelInstanceScheduleCandidate]:
@@ -473,6 +552,13 @@ class GGUFResourceFitSelector(ScheduleCandidatesSelector):
 
         if not workers:
             return []
+
+        if self._selected_gpu_ids and self._backend_family == BackendEnum.VLLM:
+            width = await vllm_gguf_pool_width(self._model, self._backend_family)
+            if width:
+                workers = self._vllm_replica_workers(workers, width)
+                if not workers:
+                    return []
 
         # Save workers reference for remote parsing
         self._workers = workers

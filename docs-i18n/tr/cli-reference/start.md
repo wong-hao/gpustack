@@ -71,6 +71,7 @@ gpustack start [OPTIONS]
 | `--database-port` değer                          | `5432`                                           | Yerleşik PostgresSQL veritabanının portu. |
 | `--metrics-port` değer                           | `10161`                                          | Sunucu metriklerinin yayımlanacağı port. |
 | `--disable-metrics`                              | `False`                                          | Sunucu metriklerini devre dışı bırakır. |
+| `--trace-ingest-port` değer                      | `30082`                                          | Kimliği doğrulanmış Worker'lardan izleri alan trace-ingest işleminin dahili HTTP portu. |
 | `--usage-ingest-port` değer                       | `30081`                                          | Ağ geçidi kullanım alma servisinin bağlandığı port. |
 | `--usage-ingest-address` değer                    | (boş)                                            | Alma servisi bu ana makinenin dışında çalıştığında ağ geçidinin kullanım raporlarını gönderdiği `host:port` (örneğin Kubernetes'te bir Service). Belirtilmezse gömülü ağ geçidi için loopback servisi, aksi halde API sunucusu kullanılır. |
 | `--disable-usage-ingest`                         | `False`                                          | Ağ geçidi kullanım raporlarını ayrı bir alma servisi yerine API sunucusunda işler. |
@@ -113,8 +114,8 @@ gpustack start [OPTIONS]
 | `--saml-idp-logout-url` değer                    | (boş)                                          | SAML kimlik sağlayıcısının Single Logout uç noktası URL'si. |
 | `--saml-sp-slo-url` değer                        | (boş)                                          | SAML servis sağlayıcısının Single Logout Service geri çağrı URL'si (örneğin `<server-url>/auth/saml/logout/callback`). |
 | `--saml-security` değer                          | (boş)                                          | JSON biçiminde SAML güvenlik ayarları. |
-| `--cas-server-url` değer                         | (boş)                                          | CAS (Central Authentication Service) sunucusunun temel URL'si, örneğin `https://cas.example.com/cas`. Ayarlanması CAS girişini etkinleştirir. |
-| `--cas-callback-url` değer                       | (boş)                                          | CAS sunucusuna kaydedilmiş CAS geri çağrı URL'si. Ayarlanmazsa `<server-url>/auth/cas/callback` kullanılır. |
+| `--cas-server-url` değer                         | (boş)                                          | CAS (Central Authentication Service) sunucusunun temel URL'si, örneğin `https://cas.example.com/cas`. Ayarlanması CAS girişini etkinleştirir ve `--cas-callback-url` veya `--server-external-url` ayarlanmasını gerektirir. |
+| `--cas-callback-url` değer                       | (boş)                                          | CAS sunucusuna kaydedilmiş CAS geri çağrı URL'si. CAS etkinleştirildiğinde `--server-external-url` ayarlanmadığı sürece gereklidir (ayarlandığında varsayılan olarak `<server-external-url>/auth/cas/callback` kullanılır). |
 | `--cas-validate-endpoint` değer                  | `/p3/serviceValidate`                            | `--cas-server-url` değerine göre CAS bilet doğrulama uç noktası. CAS 3.0 öncesi sunucularda `/serviceValidate` kullanın (öznitelikler desteklenmez). |
 | `--cas-username-attribute` değer                 | (boş)                                          | GPUStack kullanıcı adı olarak kullanılacak CAS XML öznitelik adı. Ayarlanmazsa CAS `cas:user` öğesi kullanılır. |
 | `--cas-full-name-attribute` değer                | (boş)                                          | Kullanıcının tam adı olarak kullanılacak CAS XML öznitelik adı. |

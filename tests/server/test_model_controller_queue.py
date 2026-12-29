@@ -918,7 +918,7 @@ async def test_legacy_failure_events_persist_stop_confirmations_and_next_round(
             await ModelInstanceService(session).create(source)
 
         instance_events = bus.subscribe('modelinstance', source='test')
-        model_events = bus.subscribe('model', source='test')
+        model_events = bus.subscribe('model_reconcile', source='test')
         async with session_factory() as session:
             current = await ModelInstance.one_by_id(session, instance.id)
             if failed_worker == 1:
@@ -1875,7 +1875,7 @@ async def test_rank_manifest_event_wakes_model_recovery_without_aggregate_change
     assert publish.await_count == int(runtime_changed)
     if runtime_changed:
         topic, event = publish.call_args.args
-        assert topic == "model"
+        assert topic == "model_reconcile"
         assert event.data.id == ctx.model.id
         assert event.type == EventType.UPDATED
     assert ensure_files.await_count == int(initializing and not guarded_legacy)
@@ -2523,11 +2523,13 @@ async def test_smg_failure_and_recovery_preserve_healthy_engine_generation(
     smg_recovery,
 ):
     ctx = smg_recovery
+    ctx.instance.distributed_servers.smg_create_attempt = 0
     engines = [w.model_dump() for w in ctx.instance.distributed_servers.workloads[:2]]
     await ctx.service.reconcile_managed_instance(ctx.instance.id, 0)
     smg = ctx.instance.distributed_servers.workloads[-1]
     assert ctx.instance.state == ModelInstanceStateEnum.STARTING
     assert smg.component.stop_requested
+    assert ctx.instance.distributed_servers.smg_create_attempt == 0
     assert 'SMG' in ctx.instance.state_message
     smg.state = ModelInstanceWorkloadStateEnum.STOPPED
     await ctx.service.reconcile_managed_instance(ctx.instance.id, 0)
@@ -2535,6 +2537,7 @@ async def test_smg_failure_and_recovery_preserve_healthy_engine_generation(
     smg = ctx.instance.distributed_servers.workloads[-1]
     assert smg.name == 'mi-r0-smg-a1'
     assert smg.component.attempt == 1
+    assert ctx.instance.distributed_servers.smg_create_attempt is None
     assert not smg.component.stop_requested
     assert smg.component.api_port == 40001
     assert smg.component.metrics_port == 40002
@@ -2751,6 +2754,7 @@ async def test_smg_unconfirmed_stop_does_not_republish_unchanged_state(smg_recov
 @pytest.mark.parametrize('pending', ['running', 'unknown', 'stopped'])
 async def test_engine_generation_restart_waits_for_smg_stop(smg_recovery, pending):
     ctx = smg_recovery
+    ctx.instance.distributed_servers.smg_create_attempt = 0
     ctx.instance.state = ModelInstanceStateEnum.ERROR
     for workload in ctx.instance.distributed_servers.workloads[:2]:
         workload.state = ModelInstanceWorkloadStateEnum.STOPPED
@@ -2762,6 +2766,7 @@ async def test_engine_generation_restart_waits_for_smg_stop(smg_recovery, pendin
     assert ctx.instance.restart_count == int(pending == 'stopped')
     if pending == 'stopped':
         assert ctx.instance.distributed_servers.workloads == []
+        assert ctx.instance.distributed_servers.smg_create_attempt is None
     else:
         assert len(ctx.instance.distributed_servers.workloads) == 3
 
@@ -3592,10 +3597,12 @@ async def test_managed_recovery_prepares_files_for_the_adopted_spec(
         assert ctx.instance.draft_model_source.local_path == (
             '/models/draft-B' if edited == 'draft' else '/models/draft-A'
         )
+    ctx.instance.cluster_id = 1
     primary_files = [
         ModelFile(
             id=wid + 4,
             worker_id=wid,
+            cluster_id=1,
             source=ctx.model.source,
             huggingface_repo_id=ctx.model.huggingface_repo_id,
             local_path=ctx.model.local_path,
@@ -3610,6 +3617,7 @@ async def test_managed_recovery_prepares_files_for_the_adopted_spec(
             ModelFile(
                 id=wid + 6,
                 worker_id=wid,
+                cluster_id=1,
                 source='local_path',
                 local_path=draft_source.local_path,
                 state='ready',
@@ -3646,6 +3654,11 @@ async def test_managed_recovery_prepares_files_for_the_adopted_spec(
     ctx.instance.state = ModelInstanceStateEnum.INITIALIZING
     monkeypatch.setattr(
         controllers, '_build_mounted_loras_payload', AsyncMock(return_value=([], []))
+    )
+    monkeypatch.setattr(
+        controllers,
+        '_get_worker_tenant_scopes',
+        AsyncMock(return_value={1: (1, None), 2: (1, None)}),
     )
     assert await controllers._promote_to_starting_if_complete(ctx.session, ctx.instance)
     assert ctx.instance.resolved_path == primary_files[0].resolved_paths[0]
@@ -3699,6 +3712,7 @@ async def test_recovery_serializes_with_inflight_file_preparation(
     ctx.model.backend = 'vLLM'
     ctx.model.backend_parameters = ['--data-parallel-external-lb', '--tp=1', '--dp=2']
     current = ctx.instance
+    current.cluster_id = 1
     current.source = ctx.model.source
     current.huggingface_repo_id = ctx.model.huggingface_repo_id
     current.spec_digest = await controllers.model_spec_digest(ctx.session, ctx.model)
@@ -3709,6 +3723,7 @@ async def test_recovery_serializes_with_inflight_file_preparation(
         ModelFile(
             id=wid,
             worker_id=wid,
+            cluster_id=1,
             source=current.source,
             huggingface_repo_id=current.huggingface_repo_id,
             state='ready',
@@ -3760,6 +3775,11 @@ async def test_recovery_serializes_with_inflight_file_preparation(
     monkeypatch.setattr(Model, 'one_by_id', AsyncMock(return_value=ctx.model))
     monkeypatch.setattr(
         'gpustack.server.services.Worker.one_by_id', AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        controllers,
+        '_get_worker_tenant_scopes',
+        AsyncMock(return_value={1: (1, None), 2: (1, None)}),
     )
     monkeypatch.setattr(
         controllers.ModelFileService,
