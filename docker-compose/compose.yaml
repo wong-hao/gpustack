@@ -1,0 +1,7 @@
+# Makes a plain `docker compose up --build -d` in this directory resolve to the
+# upstream server template plus the CDUT site overlay. Without this file the
+# default-scan finds nothing, because the base is named docker-compose.server.yaml
+# rather than a default compose file name.
+include:
+  - docker-compose.server.yaml
+  - docker-compose.override.yml
