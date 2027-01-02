@@ -70,6 +70,17 @@ def test_organization_name_distinguishes_departments():
     )
 
 
+def test_organization_name_long_labels_sharing_a_prefix_stay_distinct():
+    prefix = "department-of-information-and-network-engineering"
+    first = _organization_name_from_label(f"{prefix} east campus")
+    second = _organization_name_from_label(f"{prefix} west campus")
+    assert first != second
+    for name in (first, second):
+        assert len(name) <= 48
+        assert re.match(r"^[a-z][a-z0-9-]*[a-z0-9]$", name)
+    assert first == _organization_name_from_label(f"{prefix} east campus")
+
+
 # ---- sync_user_organization_membership -------------------------------------
 
 

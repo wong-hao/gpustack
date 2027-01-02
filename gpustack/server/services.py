@@ -624,6 +624,7 @@ async def sync_user_group_memberships(
 
 
 _ORG_NAME_MAX_LENGTH = 48
+_ORG_NAME_DIGEST_LENGTH = 8
 
 
 def _organization_name_from_label(label: str) -> str:
@@ -634,14 +635,21 @@ def _organization_name_from_label(label: str) -> str:
     with none — Chinese department names among them — hash to a stable
     ``cas-<digest>`` identifier so repeated sign-ins resolve to the same
     Organization even though the raw label cannot serve as ``ORG.name``.
+    A slug longer than the identifier limit is cut and suffixed with a
+    digest of the full slug, so two long labels sharing a prefix do not
+    collapse onto one Organization.
     """
     slug = re.sub(r"[^a-z0-9]+", "-", label.lower())
-    slug = re.sub(r"-{2,}", "-", slug).strip("-")[:_ORG_NAME_MAX_LENGTH]
-    slug = slug.rstrip("-")
-    if slug and slug[0].isalpha():
-        return slug
-    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:12]
-    return f"cas-{digest}"
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")
+    if not slug or not slug[0].isalpha():
+        digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:12]
+        return f"cas-{digest}"
+    if len(slug) > _ORG_NAME_MAX_LENGTH:
+        full_digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()
+        digest = full_digest[:_ORG_NAME_DIGEST_LENGTH]
+        prefix = slug[: _ORG_NAME_MAX_LENGTH - _ORG_NAME_DIGEST_LENGTH - 1]
+        slug = f"{prefix.rstrip('-')}-{digest}"
+    return slug
 
 
 def _organization_name_from_code(code: str) -> Optional[str]:
