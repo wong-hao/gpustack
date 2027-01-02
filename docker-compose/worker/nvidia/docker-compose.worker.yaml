@@ -8,7 +8,8 @@ services:
     runtime: nvidia
     environment:
       - GPUSTACK_RUNTIME_DEPLOY_MIRRORED_NAME=gpustack-worker
-      - GPUSTACK_TOKEN=gpustack_7a6f24c425a096b6_3b95e0b795b605813581964aa9db0772
+      # Worker join token, supplied through the environment.
+      - GPUSTACK_TOKEN=${GPUSTACK_TOKEN:?set GPUSTACK_TOKEN to the worker join token}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - gpustack-data:/var/lib/gpustack
