@@ -342,10 +342,11 @@ def register(app: FastAPI):
         if index_cache.get("key") == key:
             return index_cache["html"]
         html = await anyio.Path(index_path).read_text(encoding="utf-8")
-        if "</head>" in html:
-            html = html.replace("</head>", CAS_ENTRY_SCRIPT + "</head>", 1)
-        elif "</body>" in html:
-            html = html.replace("</body>", CAS_ENTRY_SCRIPT + "</body>", 1)
+        for tag in (r"</head\s*>", r"</body\s*>"):
+            match = re.search(tag, html, re.IGNORECASE)
+            if match is not None:
+                html = html[: match.start()] + CAS_ENTRY_SCRIPT + html[match.start() :]
+                break
         else:
             html = CAS_ENTRY_SCRIPT + html
         index_cache.update(key=key, html=html)

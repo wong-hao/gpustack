@@ -70,8 +70,27 @@ def test_unauthenticated_entry_carries_the_cas_bootstrap(cas_console):
     assert "<body>console" in response.text
 
 
+def test_bootstrap_lands_before_an_upper_cased_head_close(tmp_path, monkeypatch):
+    client = TestClient(
+        _console_app(
+            tmp_path,
+            monkeypatch,
+            external_auth_type=AuthProviderEnum.CAS,
+            cas_server_url=CAS_SERVER_URL,
+        )
+    )
+    (tmp_path / "ui" / "index.html").write_bytes(
+        b"<HTML><HEAD></HEAD><BODY>console</BODY></HTML>"
+    )
+
+    response = client.get("/")
+
+    assert "/auth/cas/login" in response.text
+    assert response.text.index("/auth/cas/login") < response.text.index("<BODY>")
+
+
 def test_valid_session_cookie_serves_the_bundle_untouched(cas_console):
-    token = cas_console.app.state.jwt_manager.create_jwt_token("admin")
+    token = cas_console.app.state.jwt_manager.create_jwt_token("admin", user_id=1)
     cas_console.cookies.set(SESSION_COOKIE_NAME, token)
 
     response = cas_console.get("/")
@@ -114,7 +133,7 @@ def test_cas_without_server_url_serves_the_bundle_untouched(tmp_path, monkeypatc
         pytest.param(
             lambda: JWTManager(
                 secret_key=SECRET, expires_delta=timedelta(seconds=-1)
-            ).create_jwt_token("admin"),
+            ).create_jwt_token("admin", user_id=1),
             id="expired",
         ),
     ],
